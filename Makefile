@@ -97,7 +97,7 @@ OBJSROM := $(OBJDIR)/rom.o
 BOARD_DEBUGGER := $(DEVNAME).a4091d
 FLASH_DIR := util/a4092flash
 FLASH_TOOLS := $(FLASH_DIR)/a4092flash $(FLASH_DIR)/mfgtool
-TOOLS := $(PROGU) $(PROGD) $(FLASH_TOOLS)
+TOOLS := $(PROGU) $(PROGD) $(FLASH_TOOLS) util/bppcid/bppcid
 DISK_FILES := $(PROG) $(BOARD_DEBUGGER)
 ifneq (,$(filter $(DEVNAME),a4092 a4770))
 # The disk carries the flash image ZX0 compressed; a4092flash unpacks it.
@@ -386,12 +386,16 @@ $(FLASH_TOOLS): flash-tools ;
 flash-tools:
 	$(QUIET)$(MAKE) -s -C $(FLASH_DIR) DEVICE_VERSION=$(DEVICE_VERSION) DEVICE_REVISION=$(DEVICE_REVISION) all
 
+util/bppcid/bppcid: util/bppcid/main.c util/bppcid/flash.c util/bppcid/mapping.S util/bppcid/flash.h util/bppcid/Makefile
+	$(QUIET)$(MAKE) -s -C util/bppcid
+
 clean:
 	@echo Cleaning.
 	$(QUIET)rm -f $(OBJS) $(OBJSU) $(OBJSD) $(OBJS:.o=.d) $(OBJSU:.o=.d) $(OBJSD:.o=.d) $(ASMOBJS) $(OBJSROM) $(OBJDIR)/*.map $(OBJDIR)/*.lst $(SIOP_SCRIPT) $(SC_ASM)
 	$(QUIET)rm -f $(PROG).zx0 $(CDFS).zx0
 	$(QUIET)rm -f $(OBJDIR)/rom.bin reloctest
 	$(QUIET)$(MAKE) -s -C $(FLASH_DIR) clean
+	$(QUIET)$(MAKE) -s -C util/bppcid clean
 
 distclean: clean
 	@echo Cleaning really good.
