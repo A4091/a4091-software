@@ -5,6 +5,9 @@ include ../../mk/build-config.mk
 PROJECT=a4092flash
 CC=m68k-amigaos-gcc
 STRIP=m68k-amigaos-strip
+VASM=vasmm68k_mot
+# The ROM's ZX0 depacker, shared with the driver
+DEPACKER_DIR=../../3rdparty/salvador/asm/68000
 HOSTCC=gcc
 # Compiler flags (do not place libraries here)
 CFLAGS=-mcrt=clib2 -mcpu=68030 -Wall -Wno-pointer-sign -s -Os -fomit-frame-pointer
@@ -64,17 +67,22 @@ SRCS = flash.c \
        spi.c \
        config.c \
        main.c \
-       nvram_flash.c
+       nvram_flash.c \
+       zx0.c
 
-.build-config: CONFIG_TEXT := $(CC) $(CFLAGS) $(LDLIBS) $(STRIP)
+.build-config: CONFIG_TEXT := $(CC) $(CFLAGS) $(LDLIBS) $(STRIP) $(VASM)
 .build-config: FORCE
 	$(write-config)
 
 $(PROJECT) mfgtool: Makefile .build-config ../../a4091.h ../../ndkcompat.h
 
-a4092flash: $(SRCS) *.h
+unzx0.o: unzx0.S $(DEPACKER_DIR)/unzx0_68000.S Makefile
 	@echo Building $@
-	$(QUIET)$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
+	$(QUIET)$(VASM) -quiet -m68000 -Fhunk -I$(DEPACKER_DIR) -o $@ $<
+
+a4092flash: $(SRCS) unzx0.o *.h
+	@echo Building $@
+	$(QUIET)$(CC) $(CFLAGS) -o $@ $(SRCS) unzx0.o $(LDLIBS)
 	$(QUIET)$(STRIP) -s $@
 
 mfgtool: mfgtool.c mfg_flash.h oem_flash.h spi.c spi.h flash.h nibble_word.h
@@ -88,4 +96,4 @@ test:
 	./nvram_test
 
 clean:
-	-rm -rf $(PROJECT) nvram_test mfgtool .build-config
+	-rm -rf $(PROJECT) nvram_test mfgtool unzx0.o .build-config

@@ -288,33 +288,7 @@ int main(int argc, char *argv[])
     }
 
     if (config->writeFlash && config->scsi_rom_filename) {
-      romSize = getFileSize(config->scsi_rom_filename);
-      if (romSize == 0) {
-        rc = 5;
-        goto exit;
-      }
-
-      if (romSize > 2048*1024) {
-        printf("ROM file too large.\n");
-        rc = 5;
-        goto exit;
-      }
-
-      if (romSize < 32*1024) {
-        printf("ROM file too small.\n");
-        rc = 5;
-        goto exit;
-      }
-
-      driver_buffer  = AllocMem(romSize,MEMF_ANY|MEMF_CLEAR);
-
-      if (driver_buffer) {
-        if (readFileToBuf(config->scsi_rom_filename,driver_buffer) == false) {
-          rc = 5;
-          goto exit;
-        }
-      } else {
-        printf("Couldn't allocate memory.\n");
+      if (!load_rom_file(config->scsi_rom_filename, &driver_buffer, &romSize)) {
         rc = 5;
         goto exit;
       }
