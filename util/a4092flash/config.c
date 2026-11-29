@@ -122,7 +122,7 @@ void usage(void) {
     printf("       --gui | -G - Start the Workbench GUI from CLI.\n");
     printf("       -Y assume YES as answer to all questions\n");
     printf("       -R <a4092.rom> - Read A4092 ROM region to file\n");
-    printf("       -W <a4092.rom> - Flash A4092 ROM from file \n");
+    printf("       -W <a4092.rom> - Flash A4092 ROM from file (plain or ZX0)\n");
     printf("       -E Erase flash.\n");
     printf("       -P Probe flash.\n");
     printf("       -B Reboot.\n");

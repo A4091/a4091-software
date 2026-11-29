@@ -21,7 +21,7 @@ a4092flash [-Y] { -R <file> | -W <file> | -E | -P | -F <nvram_cmd> }
 |--------|-------------|
 | `-Y` | Assume YES to all prompts |
 | `-R <file>` | Read the ROM region to file |
-| `-W <file>` | Write a ROM image to flash |
+| `-W <file>` | Write a ROM image to flash (plain or ZX0 compressed) |
 | `-E` | Erase entire flash |
 | `-P` | Probe flash (show info) |
 | `-B` | Reboot after operation |
@@ -64,11 +64,14 @@ boot image, NVRAM and the manufacturing data. `-W` erases the whole ROM
 region and writes the image to its start; it leaves the rest of the flash
 alone and refuses images larger than the ROM region.
 
-ROM images may be 32KB, 64KB or 384KB.
+ROM images may be 32KB, 64KB or 384KB. A file that starts with a
+`util/zx0wrap` header is unpacked while loading. The header carries a
+CRC32 of the unpacked image, and a4092flash refuses an image that fails it.
 
 ### Update Firmware
 
 ```bash
+a4092flash -W a4092_cdfs.rom.zx0
 a4092flash -W a4092.rom
 ```
 

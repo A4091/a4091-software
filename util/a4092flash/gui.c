@@ -1073,25 +1073,7 @@ static BOOL ui_load_buffer_from_file(struct UiContext *ctx, const char *path)
     if (ctx->window)
         GT_RefreshWindow(ctx->window, NULL);
 
-    romSize = getFileSize((char *)path);
-    if (romSize == 0) {
-        ui_set_status(ctx, "Failed to load ROM image.");
-        return FALSE;
-    }
-
-    if (romSize > 2048 * 1024 || romSize < 32 * 1024) {
-        ui_set_status(ctx, "Failed to load ROM image.");
-        return FALSE;
-    }
-
-    buffer = AllocMem(romSize, MEMF_ANY | MEMF_CLEAR);
-    if (!buffer) {
-        ui_set_status(ctx, "Failed to load ROM image.");
-        return FALSE;
-    }
-
-    if (!readFileToBuf((char *)path, buffer)) {
-        FreeMem(buffer, romSize);
+    if (!load_rom_file(path, &buffer, &romSize)) {
         ui_set_status(ctx, "Failed to load ROM image.");
         return FALSE;
     }
@@ -1276,7 +1258,8 @@ static void ui_handle_load_rom(struct UiContext *ctx)
                 !ui_load_buffer_from_file(ctx, path)) {
                 ui_request(ctx->window, "Load ROM",
                            "Failed to load the selected ROM image.\n"
-                           "Expected a ROM file between 32KB and 2MB.",
+                           "Expected a ROM image of 32KB to 2MB,\n"
+                           "plain or ZX0 compressed.",
                            "OK");
             }
             return;
@@ -1294,7 +1277,8 @@ static void ui_handle_load_rom(struct UiContext *ctx)
             !ui_load_buffer_from_file(ctx, path)) {
             ui_request(ctx->window, "Load ROM",
                        "Failed to load the selected ROM image.\n"
-                       "Expected a ROM file between 32KB and 2MB.",
+                       "Expected a ROM image of 32KB to 2MB,\n"
+                       "plain or ZX0 compressed.",
                        "OK");
         }
         return;
@@ -1312,7 +1296,8 @@ static void ui_handle_load_rom(struct UiContext *ctx)
         if (!ui_load_buffer_from_file(ctx, path)) {
             ui_request(ctx->window, "Load ROM",
                        "Failed to load the selected ROM image.\n"
-                       "Expected a ROM file between 32KB and 2MB.",
+                       "Expected a ROM image of 32KB to 2MB,\n"
+                       "plain or ZX0 compressed.",
                        "OK");
         }
     }

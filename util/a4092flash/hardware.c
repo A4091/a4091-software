@@ -8,11 +8,14 @@
 #include "../../a4091.h"
 #include "flash.h"
 #include "hardware.h"
+#include "zx0.h"
 
 #define A4091_ROM_MAGIC1 0xFFFF5352
 #define A4091_ROM_MAGIC2 0x2F434448
 #define MAX_ROM_INSPECT_SIZE (64 * 1024)
 #define VERSION_SEARCH_SIZE 4096
+#define MIN_ROM_FILE_SIZE (32 * 1024)
+#define MAX_ROM_FILE_SIZE (2048 * 1024)
 
 void setup_a4092_board(struct scsiBoard *board)
 {
@@ -286,3 +289,89 @@ BOOL read_mfg_data(struct mfg_data *mfg, BOOL *checksum_ok)
   return TRUE;
 }
 
+/*
+ * Read a ROM image into a newly allocated buffer, unpacking it if it was
+ * compressed with util/zx0wrap. The caller frees *buffer with FreeMem()
+ * using *size.
+ */
+BOOL load_rom_file(const char *filename, UBYTE **buffer, ULONG *size)
+{
+  ULONG fileSize, imageSize;
+  UBYTE *file, *image;
+
+  *buffer = NULL;
+  *size = 0;
+
+  fileSize = getFileSize((char *)filename);
+  if (fileSize == 0)
+    return FALSE;
+
+  if (fileSize > MAX_ROM_FILE_SIZE) {
+    flash_printf("ROM file too large.\n");
+    return FALSE;
+  }
+
+  file = AllocMem(fileSize, MEMF_ANY);
+  if (!file) {
+    flash_printf("Couldn't allocate memory.\n");
+    return FALSE;
+  }
+
+  if (!readFileToBuf((char *)filename, file)) {
+    FreeMem(file, fileSize);
+    return FALSE;
+  }
+
+  if (zx0_has_magic(file, fileSize) && !zx0_is_wrapped(file, fileSize)) {
+    flash_printf("Compressed ROM image has an unsupported header (version %d).\n"
+                 "Compress it again with util/zx0wrap.\n", file[3]);
+    FreeMem(file, fileSize);
+    return FALSE;
+  }
+
+  if (!zx0_is_wrapped(file, fileSize)) {
+    if (fileSize < MIN_ROM_FILE_SIZE) {
+      flash_printf("ROM file too small.\n");
+      FreeMem(file, fileSize);
+      return FALSE;
+    }
+    *buffer = file;
+    *size = fileSize;
+    return TRUE;
+  }
+
+  imageSize = zx0_unpacked_size(file, fileSize);
+  if (imageSize < MIN_ROM_FILE_SIZE || imageSize > MAX_ROM_FILE_SIZE) {
+    flash_printf("Compressed ROM image has a bad size (%lu bytes).\n",
+                 (unsigned long)imageSize);
+    FreeMem(file, fileSize);
+    return FALSE;
+  }
+
+  image = AllocMem(imageSize, MEMF_ANY);
+  if (!image) {
+    flash_printf("Couldn't allocate memory.\n");
+    FreeMem(file, fileSize);
+    return FALSE;
+  }
+
+  switch (zx0_unpack(file, fileSize, image, imageSize)) {
+    case ZX0_OK:
+      break;
+    case ZX0_BAD_CRC:
+      flash_printf("Compressed ROM image fails its CRC check.\n");
+      FreeMem(image, imageSize);
+      FreeMem(file, fileSize);
+      return FALSE;
+    default:
+      flash_printf("Compressed ROM image is corrupt.\n");
+      FreeMem(image, imageSize);
+      FreeMem(file, fileSize);
+      return FALSE;
+  }
+
+  FreeMem(file, fileSize);
+  *buffer = image;
+  *size = imageSize;
+  return TRUE;
+}

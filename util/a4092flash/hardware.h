@@ -48,6 +48,7 @@ void summarize_rom_buffer(UBYTE *buffer, ULONG size, struct romInfo *info);
 BOOL inspect_flash_contents(ULONG flashSize, struct romInfo *info);
 BOOL detect_rom_size_in_flash(ULONG flashSize, ULONG *image_size);
 ULONG rom_region_size(ULONG flashSize);
+BOOL load_rom_file(const char *filename, UBYTE **buffer, ULONG *size);
 BOOL read_mfg_data(struct mfg_data *mfg, BOOL *checksum_ok);
 
 #endif
