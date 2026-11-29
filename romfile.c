@@ -36,6 +36,7 @@
 #endif
 #include "version.h"
 #include "romfile.h"
+#include "romtoc.h"
 
 #define DOSTYPE_CD01 0x43443031
 #define DOSTYPE_CDVD 0x43445644
@@ -90,8 +91,12 @@ static struct FileSysEntry *find_registered_filesystem(ULONG id1, ULONG id2)
 }
 
 #if HAVE_ROM
+/* Index 0 is the device driver, 1 to ROM_TOC_FS_SLOTS the filesystems */
 typedef struct {
-	uint32_t romfile[3], romfile_len[3], romfile_dostype[3];
+	uint32_t romfile[ROM_TOC_FS_SLOTS + 1];
+	uint32_t romfile_len[ROM_TOC_FS_SLOTS + 1];
+	uint32_t romfile_dostype[ROM_TOC_FS_SLOTS + 1];
+	unsigned int slots;
 } romfiles_t;
 
 static uint32_t RomFetch32(uint32_t offset)
@@ -123,7 +128,7 @@ static const uint32_t rom_sizes[] = {
 
 static void parse_romfiles(romfiles_t *rom)
 {
-    uint32_t end = 0;
+    uint32_t end = 0, ext;
     unsigned int i;
 
     /* If no end-of-rom signature is found below, all slots stay empty */
@@ -131,8 +136,8 @@ static void parse_romfiles(romfiles_t *rom)
 
     for (i = 0; i < sizeof(rom_sizes) / sizeof(rom_sizes[0]); i++) {
         /* Look for end-of-rom signature */
-        if (RomFetch32(rom_sizes[i] - 8) == 0xffff5352 &&
-                RomFetch32(rom_sizes[i] - 4) == 0x2f434448) {
+        if (RomFetch32(rom_sizes[i] - ROM_TOC_MAGIC1_OFF) == ROM_TOC_MAGIC1 &&
+                RomFetch32(rom_sizes[i] - ROM_TOC_MAGIC2_OFF) == ROM_TOC_MAGIC2) {
             end = rom_sizes[i];
             break;
         }
@@ -143,27 +148,33 @@ static void parse_romfiles(romfiles_t *rom)
         return;
     }
 
-    rom->romfile_len[0]=RomFetch32(end - 12);
+    /* Images without the extension marker have two filesystem slots */
+    rom->slots = ROM_TOC_LEGACY_SLOTS;
+    ext = RomFetch32(end - ROM_TOC_EXT_OFF);
+    if ((ext & ROM_TOC_EXT_MASK) == ROM_TOC_EXT_MAGIC &&
+            (ext & ~ROM_TOC_EXT_MASK) > ROM_TOC_LEGACY_SLOTS) {
+        rom->slots = ext & ~ROM_TOC_EXT_MASK;
+        if (rom->slots > ROM_TOC_FS_SLOTS)
+            rom->slots = ROM_TOC_FS_SLOTS;
+    }
+
+    rom->romfile_len[0]=RomFetch32(end - ROM_TOC_DEVICE_LEN);
     if (rom->romfile_len[0])
-        rom->romfile[0]=RomFetch32(end - 16);
+        rom->romfile[0]=RomFetch32(end - ROM_TOC_DEVICE_OFF);
 
-    rom->romfile_len[1]=RomFetch32(end - 20);
-    if (rom->romfile_len[1]) {
-        rom->romfile[1]=RomFetch32(end - 24);
-        rom->romfile_dostype[1]=RomFetch32(end - 28);
+    for (i = 1; i <= rom->slots; i++) {
+        rom->romfile_len[i]=RomFetch32(end - ROM_TOC_FS_LEN(i));
+        if (rom->romfile_len[i]) {
+            rom->romfile[i]=RomFetch32(end - ROM_TOC_FS_OFFSET(i));
+            rom->romfile_dostype[i]=RomFetch32(end - ROM_TOC_FS_DOSTYPE(i));
+        }
     }
 
-    rom->romfile_len[2]=RomFetch32(end - 32);
-    if (rom->romfile_len[2]) {
-        rom->romfile[2]=RomFetch32(end - 36);
-        rom->romfile_dostype[2]=RomFetch32(end - 40);
-    }
-
-    printf("Detected %lukB ROM.\n", end / 1024);
+    printf("Detected %lukB ROM, %u FS slots.\n", end / 1024, rom->slots);
     if(rom->romfile_len[0]) {
         printf("  Driver @ 0x%05lx (%lu bytes)\n", rom->romfile[0], rom->romfile_len[0]);
 
-        for (i=1; i<3; i++) {
+        for (i = 1; i <= rom->slots; i++) {
             if(rom->romfile_len[i]) {
                 printf("  FS %d   @ 0x%05lx (%lu bytes): %08lx\n", i, rom->romfile[i],
                             rom->romfile_len[i], rom->romfile_dostype[i]);
@@ -306,15 +317,15 @@ LONG LoadFileSys(ULONG id1, ULONG id2)
 #if HAVE_ROM
 	static romfiles_t rom;
 	static int rom_parsed;
-	static int slot_tried[3];
-	int slot;
+	static int slot_tried[ROM_TOC_FS_SLOTS + 1];
+	unsigned int slot;
 
 	if (!rom_parsed) {
 		parse_romfiles(&rom);
 		rom_parsed = 1;
 	}
 
-	for (slot = 1; slot < 3; slot++) {
+	for (slot = 1; slot <= rom.slots; slot++) {
 		struct FileSysEntry *created = NULL;
 
 		if (slot_tried[slot] ||

@@ -23,10 +23,17 @@ SECTIONS {
      * mechanism also to align the size of our ROM to 64kB.
      * The end of the ROM contains an eight byte magic number
      * and a TOC with offsets to all relocatable binaries stored
-     * in the ROM.
+     * in the ROM. The layout is described in romtoc.h.
      */
     .fill : {
-	. = ALIGN(0x10000) - 40;
+	. = ALIGN(0x10000) - 68;
+	LONG(0xFFFFFFFF);   /* Filesystem 4 DosType */
+	LONG(0x00000000);   /* Filesystem 4 offset */
+	LONG(0x00000000);   /* Filesystem 4 length */
+	LONG(0xFFFFFFFF);   /* Filesystem 3 DosType */
+	LONG(0x00000000);   /* Filesystem 3 offset */
+	LONG(0x00000000);   /* Filesystem 3 length */
+	LONG(0x46530004);   /* "FS", 0, four filesystem slots */
 	LONG(0xFFFFFFFF);   /* Filesystem 2 DosType */
 	LONG(0x00000000);   /* Filesystem 2 offset */
 	LONG(0x00000000);   /* Filesystem 2 length */

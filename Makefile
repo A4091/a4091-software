@@ -348,9 +348,9 @@ test: reloctest
 	@echo Running relocation test
 	$(QUIET)vamos -C 68020 reloctest
 
-$(OBJDIR)/romtool: romtool.c | $(OBJDIR)
+$(OBJDIR)/romtool: romtool.c romtoc.h | $(OBJDIR)
 	@echo Building $@
-	$(QUIET)$(HOSTCC) -O2 -Wall $^ -o $@
+	$(QUIET)$(HOSTCC) -O2 -Wall $< -o $@
 
 # rom.ld lays the image out as 64kB; romtool grows it to the board's size.
 $(ROM_ND): $(OBJSROM) rom.ld $(OBJDIR)/romtool
