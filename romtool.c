@@ -36,28 +36,28 @@
 #include <sys/stat.h>
 #include <arpa/inet.h>
 
-#define ROMTOOL_VERSION "v0.5 (2026-11-29)"
+#include "romtoc.h"
+
+#define ROMTOOL_VERSION "v0.6 (2026-11-29)"
 
 #ifndef O_BINARY
 #define O_BINARY 0
 #endif
-
-enum {
-	DEVICE,
-	FILESYSTEM1,
-	FILESYSTEM2
-};
 
 struct file {
 	char *addr;
 	size_t len;
 };
 
-struct rom_inventory {
-	uint32_t filesystem2_dostype, filesystem2_offset, filesystem2_len;
-	uint32_t filesystem1_dostype, filesystem1_offset, filesystem1_len;
-	uint32_t device_offset, device_len;
-	uint32_t signature[2];
+/*
+ * The TOC as romtool works with it. Index 0 is the device driver,
+ * 1 to ROM_TOC_FS_SLOTS are the filesystem slots. See romtoc.h.
+ */
+struct toc {
+	unsigned int slots;	/* filesystem slots in the image */
+	uint32_t offset[ROM_TOC_FS_SLOTS + 1];
+	uint32_t len[ROM_TOC_FS_SLOTS + 1];
+	uint32_t dostype[ROM_TOC_FS_SLOTS + 1];
 };
 
 /*
@@ -77,29 +77,105 @@ static int valid_rom_size(size_t len)
 	return 0;
 }
 
-static struct rom_inventory *inventory_at(struct file *rom, size_t size)
+/* Longword at off bytes before end */
+static uint32_t get32(const struct file *rom, size_t end, unsigned int off)
 {
-	return (struct rom_inventory *)(rom->addr + size -
-			sizeof(struct rom_inventory));
+	uint32_t v;
+	memcpy(&v, rom->addr + end - off, sizeof(v));
+	return ntohl(v);
 }
 
-static int has_signature(const struct rom_inventory *inv)
+static void put32(struct file *rom, size_t end, unsigned int off, uint32_t val)
 {
-	return ntohl(inv->signature[0]) == 0xFFFF5352 &&
-		ntohl(inv->signature[1]) == 0x2F434448;
+	uint32_t v = htonl(val);
+	memcpy(rom->addr + end - off, &v, sizeof(v));
+}
+
+static int has_signature(const struct file *rom, size_t end)
+{
+	return get32(rom, end, ROM_TOC_MAGIC1_OFF) == ROM_TOC_MAGIC1 &&
+		get32(rom, end, ROM_TOC_MAGIC2_OFF) == ROM_TOC_MAGIC2;
+}
+
+/* Read the TOC of the image ending at end. Returns -1 if there is none. */
+static int read_toc(const struct file *rom, size_t end, struct toc *t)
+{
+	uint32_t ext;
+	unsigned int i;
+
+	memset(t, 0, sizeof(*t));
+	if (!has_signature(rom, end))
+		return -1;
+
+	t->slots = ROM_TOC_LEGACY_SLOTS;
+	ext = get32(rom, end, ROM_TOC_EXT_OFF);
+	if ((ext & ROM_TOC_EXT_MASK) == ROM_TOC_EXT_MAGIC) {
+		t->slots = ext & ~ROM_TOC_EXT_MASK;
+		if (t->slots <= ROM_TOC_LEGACY_SLOTS ||
+		    t->slots > ROM_TOC_FS_SLOTS) {
+			printf("Error: TOC has %u filesystem slots; romtool "
+			       "supports up to %d.\n", t->slots,
+			       ROM_TOC_FS_SLOTS);
+			return -1;
+		}
+	}
+
+	t->offset[0] = get32(rom, end, ROM_TOC_DEVICE_OFF);
+	t->len[0] = get32(rom, end, ROM_TOC_DEVICE_LEN);
+	for (i = 1; i <= t->slots; i++) {
+		t->dostype[i] = get32(rom, end, ROM_TOC_FS_DOSTYPE(i));
+		t->offset[i] = get32(rom, end, ROM_TOC_FS_OFFSET(i));
+		t->len[i] = get32(rom, end, ROM_TOC_FS_LEN(i));
+	}
+	/* Slots the image doesn't have yet start out empty, like rom.ld */
+	for (; i <= ROM_TOC_FS_SLOTS; i++)
+		t->dostype[i] = 0xFFFFFFFF;
+	return 0;
+}
+
+/* Write the TOC at the end of the image, always with all slots. */
+static void write_toc(struct file *rom, struct toc *t)
+{
+	unsigned int i;
+
+	t->slots = ROM_TOC_FS_SLOTS;
+	for (i = 1; i <= ROM_TOC_FS_SLOTS; i++) {
+		put32(rom, rom->len, ROM_TOC_FS_DOSTYPE(i), t->dostype[i]);
+		put32(rom, rom->len, ROM_TOC_FS_OFFSET(i), t->offset[i]);
+		put32(rom, rom->len, ROM_TOC_FS_LEN(i), t->len[i]);
+	}
+	put32(rom, rom->len, ROM_TOC_EXT_OFF,
+	      ROM_TOC_EXT_MAGIC | ROM_TOC_FS_SLOTS);
+	put32(rom, rom->len, ROM_TOC_DEVICE_OFF, t->offset[0]);
+	put32(rom, rom->len, ROM_TOC_DEVICE_LEN, t->len[0]);
+	put32(rom, rom->len, ROM_TOC_MAGIC1_OFF, ROM_TOC_MAGIC1);
+	put32(rom, rom->len, ROM_TOC_MAGIC2_OFF, ROM_TOC_MAGIC2);
 }
 
 /* End of the last file in the image (the boot code if there is none) */
-static uint32_t used_end(const struct rom_inventory *inv)
+static uint32_t used_end(const struct toc *t)
 {
-	uint32_t end = ntohl(inv->device_offset) + ntohl(inv->device_len);
-	if (inv->filesystem1_len &&
-	    ntohl(inv->filesystem1_offset) + ntohl(inv->filesystem1_len) > end)
-		end = ntohl(inv->filesystem1_offset) + ntohl(inv->filesystem1_len);
-	if (inv->filesystem2_len &&
-	    ntohl(inv->filesystem2_offset) + ntohl(inv->filesystem2_len) > end)
-		end = ntohl(inv->filesystem2_offset) + ntohl(inv->filesystem2_len);
+	uint32_t end = t->offset[0] + t->len[0];
+	unsigned int i;
+	for (i = 1; i <= t->slots; i++)
+		if (t->len[i] && t->offset[i] + t->len[i] > end)
+			end = t->offset[i] + t->len[i];
 	return end;
+}
+
+/*
+ * romtool writes the TOC with all slots. An image with the old TOC must
+ * have room for the larger one before the files.
+ */
+static int check_toc_room(const struct toc *t, size_t len)
+{
+	uint32_t used = used_end(t);
+	if (used > len - ROM_TOC_SIZE(ROM_TOC_FS_SLOTS)) {
+		printf("Not enough free space for the TOC. Missing %zu bytes.\n",
+		       used - (len - ROM_TOC_SIZE(ROM_TOC_FS_SLOTS)));
+		return -1;
+	}
+	return 0;
 }
 
 /*
@@ -111,7 +187,7 @@ static int check_shadow_signature(struct file *rom)
 {
 	unsigned int i;
 	for (i = 0; i < NUM_ROM_SIZES && rom_sizes[i] < rom->len; i++) {
-		if (has_signature(inventory_at(rom, rom_sizes[i]))) {
+		if (has_signature(rom, rom_sizes[i])) {
 			printf("Error: %zukB image has a ROM signature at the "
 			       "end of its first %zukB.\n"
 			       "The boot code would use that one instead.\n",
@@ -122,10 +198,7 @@ static int check_shadow_signature(struct file *rom)
 	return 0;
 }
 
-/*
- * reloc.S only reads version 2 zx0wrap headers. A file with any other
- * version would be mistaken for an uncompressed hunk file.
- */
+
 static int check_insertable(const char *filename, struct file *f)
 {
 	const unsigned char *b = (const unsigned char *)f->addr;
@@ -155,50 +228,46 @@ int is_compressed(char *image)
 
 void inventory(char *filename, struct file *rom)
 {
-	struct rom_inventory *inv = inventory_at(rom, rom->len);
+	struct toc t;
+	unsigned int i;
+	int freebytes;
 
-	if (!has_signature(inv)) {
+	if (read_toc(rom, rom->len, &t)) {
 		printf("%s: %zukB SCSI ROM image. Signature: %08x%08x (INVALID)\n\n",
 			filename, rom->len / 1024,
-			ntohl(inv->signature[0]), ntohl(inv->signature[1]));
+			get32(rom, rom->len, ROM_TOC_MAGIC1_OFF),
+			get32(rom, rom->len, ROM_TOC_MAGIC2_OFF));
 		return;
 	}
 	printf("%s: %zukB SCSI ROM image. Signature: OK\n\n",
 			filename, rom->len / 1024);
 
 	printf(" ROM header:   offset = 0x000000 length = 0x%06x\n",
-			ntohl(inv->device_offset));
+			t.offset[0]);
 	printf(" Driver:       offset = 0x%06x length = 0x%06x ",
-			ntohl(inv->device_offset), ntohl(inv->device_len));
-	is_compressed(rom->addr + ntohl(inv->device_offset));
+			t.offset[0], t.len[0]);
+	is_compressed(rom->addr + t.offset[0]);
 
-	if (ntohl(inv->filesystem1_len)) {
-		printf("\n FileSystem 1: offset = 0x%06x length = 0x%06x ",
-				ntohl(inv->filesystem1_offset), ntohl(inv->filesystem1_len));
-		is_compressed(rom->addr + ntohl(inv->filesystem1_offset));
-		printf("\n               DosType = 0x%08x", ntohl(inv->filesystem1_dostype));
-	} else
-		printf("\n FileSystem 1: <empty>");
-
-	if (ntohl(inv->filesystem2_len)) {
-		printf("\n FileSystem 2: offset = 0x%06x length = 0x%06x ",
-			ntohl(inv->filesystem2_offset), ntohl(inv->filesystem2_len));
-		is_compressed(rom->addr + ntohl(inv->filesystem2_offset));
-		printf("\n               DosType = 0x%08x", ntohl(inv->filesystem2_dostype));
-	} else
-		printf("\n FileSystem 2: <empty>");
+	for (i = 1; i <= t.slots; i++) {
+		if (t.len[i]) {
+			printf("\n FileSystem %u: offset = 0x%06x length = 0x%06x ",
+				i, t.offset[i], t.len[i]);
+			is_compressed(rom->addr + t.offset[i]);
+			printf("\n               DosType = 0x%08x", t.dostype[i]);
+		} else
+			printf("\n FileSystem %u: <empty>", i);
+	}
+	if (t.slots < ROM_TOC_FS_SLOTS)
+		printf("\n (old TOC with %u filesystem slots)", t.slots);
 	printf("\n\n");
 
-	int freebytes = rom->len - sizeof(struct rom_inventory) - ntohl(inv->device_offset);
-	if (inv->filesystem1_len)
-		freebytes -= ntohl(inv->filesystem1_len);
-	if (inv->filesystem2_len)
-		freebytes -= ntohl(inv->filesystem2_len);
-	if (inv->device_len)
-		freebytes -= ntohl(inv->device_len);
+	freebytes = rom->len - ROM_TOC_SIZE(t.slots) - t.offset[0];
+	for (i = 0; i <= t.slots; i++)
+		freebytes -= t.len[i];
 
 	printf(" %d bytes free (%2.2f%%)\n\n", freebytes, (float)freebytes/(float)rom->len * 100 );
 }
+
 
 char *file_backup(char *addr, size_t len)
 {
@@ -214,7 +283,7 @@ char *file_backup(char *addr, size_t len)
 	return backup;
 }
 
-int resize(struct file *rom, int newsize)
+int resize(struct file *rom, struct toc *t, int newsize)
 {
 	size_t newlen = (size_t)newsize * 1024;
 
@@ -223,14 +292,10 @@ int resize(struct file *rom, int newsize)
 		return 0;
 	}
 
-	struct rom_inventory backup = *inventory_at(rom, rom->len);
-	uint32_t used = used_end(&backup);
+	uint32_t used = used_end(t);
 
-	if (used > newlen - sizeof(struct rom_inventory)) {
-		printf("Not enough free space to resize. Missing %zu bytes.\n",
-				used - (newlen - sizeof(struct rom_inventory)));
+	if (check_toc_room(t, newlen))
 		return -1;
-	}
 
 	char *new_addr = malloc(newlen);
 	if (!new_addr) {
@@ -245,10 +310,11 @@ int resize(struct file *rom, int newsize)
 	rom->addr = new_addr;
 	rom->len = newlen;
 
-	*inventory_at(rom, rom->len) = backup;
+	write_toc(rom, t);
 
 	return 0;
 }
+
 
 struct file memorize_file(char *filename)
 {
@@ -308,115 +374,67 @@ int write_file(char *filename, struct file rom)
 	return 0;
 }
 
-int replace_file(struct file *rom, int num, struct file *file_to_insert, int dostype)
+/*
+ * Put file_to_insert into slot (0 is the device driver, 1 and up the
+ * filesystems) and pack all files again right after the boot code, in
+ * slot order.
+ */
+int replace_file(struct file *rom, struct toc *t, unsigned int slot,
+		 struct file *file_to_insert, uint32_t dostype)
 {
-	struct rom_inventory *inv = inventory_at(rom, rom->len);
+	struct file content[ROM_TOC_FS_SLOTS + 1];
+	size_t new_space = t->offset[0] + ROM_TOC_SIZE(ROM_TOC_FS_SLOTS);
+	uint32_t current_offset;
+	unsigned int i;
+	int ret = 0;
 
-	size_t new_space = 0;
-	struct file local_filesystem1 = {NULL,0},
-		    local_filesystem2 = {NULL,0},
-		    device_content    = {NULL,0};
-
-	// Flags to track which local struct file's .addr was allocated by file_backup
-	int device_content_is_backup = 0;
-	int filesystem1_is_backup = 0;
-	int filesystem2_is_backup = 0;
-
-	switch (num) {
-	case DEVICE:
-		new_space = ntohl(inv->device_offset) + file_to_insert->len + ntohl(inv->filesystem1_len) + ntohl(inv->filesystem2_len) + sizeof(struct rom_inventory);
-
-		device_content = *file_to_insert;
-
-		local_filesystem1.addr = file_backup(rom->addr+ntohl(inv->filesystem1_offset), ntohl(inv->filesystem1_len));
-		local_filesystem1.len = ntohl(inv->filesystem1_len);
-		if (local_filesystem1.addr) filesystem1_is_backup = 1;
-
-		local_filesystem2.addr = file_backup(rom->addr+ntohl(inv->filesystem2_offset), ntohl(inv->filesystem2_len));
-		local_filesystem2.len = ntohl(inv->filesystem2_len);
-		if (local_filesystem2.addr) filesystem2_is_backup = 1;
-		break;
-	case FILESYSTEM1:
-		new_space = ntohl(inv->device_offset) + ntohl(inv->device_len) + file_to_insert->len + ntohl(inv->filesystem2_len) + sizeof(struct rom_inventory);
-
-		device_content.addr = file_backup(rom->addr+ntohl(inv->device_offset), ntohl(inv->device_len));
-		device_content.len = ntohl(inv->device_len);
-		if (device_content.addr) device_content_is_backup = 1;
-
-		local_filesystem1 = *file_to_insert;
-
-		local_filesystem2.addr = file_backup(rom->addr+ntohl(inv->filesystem2_offset), ntohl(inv->filesystem2_len));
-		local_filesystem2.len = ntohl(inv->filesystem2_len);
-		if (local_filesystem2.addr) filesystem2_is_backup = 1;
-
-		inv->filesystem1_dostype = htonl(dostype);
-
-		break;
-	case FILESYSTEM2:
-		new_space = ntohl(inv->device_offset) + ntohl(inv->device_len) + ntohl(inv->filesystem1_len) + file_to_insert->len + sizeof(struct rom_inventory);
-
-		device_content.addr = file_backup(rom->addr+ntohl(inv->device_offset), ntohl(inv->device_len));
-		device_content.len = ntohl(inv->device_len);
-		if (device_content.addr) device_content_is_backup = 1;
-
-		local_filesystem1.addr = file_backup(rom->addr+ntohl(inv->filesystem1_offset), ntohl(inv->filesystem1_len));
-		local_filesystem1.len = ntohl(inv->filesystem1_len);
-		if (local_filesystem1.addr) filesystem1_is_backup = 1;
-
-		local_filesystem2 = *file_to_insert;
-
-		inv->filesystem2_dostype = htonl(dostype);
-
-		break;
+	for (i = 0; i <= ROM_TOC_FS_SLOTS; i++) {
+		if (i == slot) {
+			content[i] = *file_to_insert;
+		} else {
+			content[i].len = t->len[i];
+			content[i].addr = file_backup(rom->addr + t->offset[i],
+						      t->len[i]);
+		}
+		new_space += content[i].len;
 	}
 
 	if (new_space > rom->len) {
 		printf("File can not fit into %zukB image (%zu bytes too big)\n",
 				rom->len / 1024, new_space - rom->len);
-		// Free any allocated backups before returning
-		if (device_content_is_backup && device_content.addr) free(device_content.addr);
-		if (filesystem1_is_backup && local_filesystem1.addr) free(local_filesystem1.addr);
-		if (filesystem2_is_backup && local_filesystem2.addr) free(local_filesystem2.addr);
-		return -1;
+		ret = -1;
+		goto out;
 	}
 
-	/* Write device driver back */
-	// First, clear the area where content will be placed (or the free space after the last item)
-	memset(rom->addr + ntohl(inv->device_offset), 0xff, rom->len - ntohl(inv->device_offset) - sizeof(struct rom_inventory));
-	if (device_content.addr && device_content.len > 0) { // Ensure there's content to copy
-		memcpy(rom->addr + ntohl(inv->device_offset), device_content.addr, device_content.len);
+	if (slot > 0)
+		t->dostype[slot] = dostype;
+
+	/* Clear everything after the boot code, then write the files back */
+	memset(rom->addr + t->offset[0], 0xff, rom->len - t->offset[0]);
+	current_offset = t->offset[0];
+	for (i = 0; i <= ROM_TOC_FS_SLOTS; i++) {
+		if (content[i].len == 0) {
+			/* The device driver keeps its offset: the boot code ends there */
+			if (i > 0)
+				t->offset[i] = 0;
+			t->len[i] = 0;
+			continue;
+		}
+		t->offset[i] = current_offset;
+		t->len[i] = content[i].len;
+		memcpy(rom->addr + current_offset, content[i].addr,
+		       content[i].len);
+		current_offset += content[i].len;
 	}
-	inv->device_len = htonl(device_content.len); // This correctly reflects the new device length or existing if not replaced
+	write_toc(rom, t);
 
-	uint32_t current_offset = ntohl(inv->device_offset) + device_content.len;
-
-	if (local_filesystem1.len > 0 && local_filesystem1.addr) { // Ensure there's content to copy
-		inv->filesystem1_offset = htonl(current_offset);
-		inv->filesystem1_len = htonl(local_filesystem1.len);
-		memcpy(rom->addr + current_offset, local_filesystem1.addr, local_filesystem1.len);
-		current_offset += local_filesystem1.len;
-	} else {
-		inv->filesystem1_offset = 0; // Or an offset indicating no file, e.g., current_offset if it's 0 length
-		inv->filesystem1_len = 0;
-	}
-
-	if (local_filesystem2.len > 0 && local_filesystem2.addr) { // Ensure there's content to copy
-		inv->filesystem2_offset = htonl(current_offset);
-		inv->filesystem2_len = htonl(local_filesystem2.len);
-		memcpy(rom->addr + current_offset, local_filesystem2.addr, local_filesystem2.len);
-		// current_offset += local_filesystem2.len; // Not needed after this
-	} else {
-		inv->filesystem2_offset = 0;
-		inv->filesystem2_len = 0;
-	}
-
-	// Free any allocated backups
-	if (device_content_is_backup && device_content.addr) free(device_content.addr);
-	if (filesystem1_is_backup && local_filesystem1.addr) free(local_filesystem1.addr);
-	if (filesystem2_is_backup && local_filesystem2.addr) free(local_filesystem2.addr);
-
-	return 0;
+out:
+	for (i = 0; i <= ROM_TOC_FS_SLOTS; i++)
+		if (i != slot)
+			free(content[i].addr);
+	return ret;
 }
+
 
 static void print_version(void)
 {
@@ -430,27 +448,33 @@ static void print_usage(const char *name)
 	printf("\n"
 	       "   -o | --output <filename>              output filename\n"
 	       "   -D | --device <filename>              path to driver image\n"
-	       "   -F | --filesystem <filename>          path to CDFileSystem\n"
+	       "   -F | --filesystem <filename>          path to a filesystem, goes into the\n"
+	       "                                         next slot (1 to %d)\n"
 	       "   -T | --dostype <val>                  DosType (eg. 0x43443031), required with -F\n"
-	       "   -s | --skip                           skip first filesystem slot\n"
+	       "   -S | --slot <n>                       put the next filesystem into slot n\n"
+	       "   -s | --skip                           skip a filesystem slot\n"
 	       "   -r | --resize [32|64|384]             resize rom image to 32kB, 64kB or 384kB\n"
 	       "   -v | --version:                       print the version\n"
-	       "   -h | --help:                          print this help\n\n");
+	       "   -h | --help:                          print this help\n\n",
+	       ROM_TOC_FS_SLOTS);
 }
 
 int main(int argc, char *argv[])
 {
 	char *output_filename = NULL,
 	     *device_filename = NULL,
-	     *filesystem1_filename = NULL,
-	     *filesystem2_filename = NULL;
+	     *fs_filename[ROM_TOC_FS_SLOTS + 1] = { NULL };
+	uint32_t fs_dostype[ROM_TOC_FS_SLOTS + 1] = { 0 };
 
-	int fs_slot = 0, changed = 0;
-	uint32_t newsize=0, filesystem1_dostype=0, filesystem2_dostype=0;
+	/* next_slot is the slot the next -F fills, last_slot the last one filled */
+	unsigned int next_slot = 1, last_slot = 0, i;
+	int changed = 0;
+	unsigned long n;
+	uint32_t newsize = 0;
+	struct toc toc;
 	struct file rom = {NULL,0},
 		    device = {NULL,0},
-		    filesystem1 = {NULL,0},
-		    filesystem2 = {NULL,0};
+		    filesystem[ROM_TOC_FS_SLOTS + 1] = { {NULL,0} };
 
 	int opt, option_index = 0;
 	static const struct option long_options[] = {
@@ -458,6 +482,7 @@ int main(int argc, char *argv[])
 		{"device", 1, NULL, 'D'},
 		{"filesystem", 1, NULL, 'F'},
 		{"dostype", 1, NULL, 'T'},
+		{"slot", 1, NULL, 'S'},
 		{"skip", 0, NULL, 's'},
 		{"resize", 1, NULL, 'r'},
 		{"version", 0, NULL, 'v'},
@@ -465,7 +490,7 @@ int main(int argc, char *argv[])
 		{0, 0, 0, 0}
 	};
 
-	while ((opt = getopt_long(argc, argv, "o:D:F:T:sr:vh?",
+	while ((opt = getopt_long(argc, argv, "o:D:F:T:S:sr:vh?",
 					long_options, &option_index)) != EOF) {
 		switch (opt) {
 		case 'o':
@@ -475,31 +500,40 @@ int main(int argc, char *argv[])
 			device_filename = strdup(optarg);
 			break;
 		case 'F':
-			if (fs_slot == 0)
-				filesystem1_filename = strdup(optarg);
-			else if (fs_slot ==1)
-				filesystem2_filename = strdup(optarg);
-			else {
-				printf("Only two filesystems supported\n");
-				exit(1);
+			if (next_slot > ROM_TOC_FS_SLOTS) {
+				printf("Only %d filesystems supported\n",
+				       ROM_TOC_FS_SLOTS);
+				exit(EXIT_FAILURE);
 			}
-			fs_slot++;
+			if (fs_filename[next_slot]) {
+				printf("Filesystem slot %u given twice\n",
+				       next_slot);
+				exit(EXIT_FAILURE);
+			}
+			fs_filename[next_slot] = strdup(optarg);
+			last_slot = next_slot++;
 			break;
 		case 'T':
-			if (fs_slot == 0) {
+			if (last_slot == 0) {
 				printf("Specify filesystem before DosType.\n");
-				exit(1);
-			} else if (fs_slot == 1) {
-				filesystem1_dostype = strtol(optarg, NULL, 16);
-			} else if (fs_slot == 2) {
-				filesystem2_dostype = strtol(optarg, NULL, 16);
+				exit(EXIT_FAILURE);
 			}
+			fs_dostype[last_slot] = strtoul(optarg, NULL, 16);
+			break;
+		case 'S':
+			n = strtoul(optarg, NULL, 0);
+			if (n < 1 || n > ROM_TOC_FS_SLOTS) {
+				printf("Option --slot takes 1 to %d.\n",
+				       ROM_TOC_FS_SLOTS);
+				exit(EXIT_FAILURE);
+			}
+			next_slot = n;
 			break;
 		case 's':
-			fs_slot++;
-			if (fs_slot > 1) {
-				printf("Only two filesystems supported\n");
-				exit(1);
+			if (++next_slot > ROM_TOC_FS_SLOTS) {
+				printf("Only %d filesystems supported\n",
+				       ROM_TOC_FS_SLOTS);
+				exit(EXIT_FAILURE);
 			}
 			break;
 		case 'r':
@@ -529,15 +563,14 @@ int main(int argc, char *argv[])
 		exit(EXIT_FAILURE);
 	}
 
-	if ((filesystem1_filename && filesystem1_dostype == 0) ||
-	    (filesystem2_filename && filesystem2_dostype == 0)) {
-		fprintf(stderr, "Error: no DosType (-T) given for %s.\n"
-			"The driver loads filesystems on demand, keyed by"
-			" DosType; a slot\nwithout one would never be"
-			" loaded.\n",
-			(filesystem1_filename && filesystem1_dostype == 0) ?
-			filesystem1_filename : filesystem2_filename);
-		exit(EXIT_FAILURE);
+	for (i = 1; i <= ROM_TOC_FS_SLOTS; i++) {
+		if (fs_filename[i] && fs_dostype[i] == 0) {
+			fprintf(stderr, "Error: no DosType (-T) given for %s.\n"
+				"The driver loads filesystems on demand, keyed by"
+				" DosType; a slot\nwithout one would never be"
+				" loaded.\n", fs_filename[i]);
+			exit(EXIT_FAILURE);
+		}
 	}
 
 	char *filename = argv[optind];
@@ -546,17 +579,21 @@ int main(int argc, char *argv[])
 
 	rom = memorize_file(filename);
 
-	//int size = rom.len;
-	//char *image = rom.addr;
-
 	if (!valid_rom_size(rom.len)) {
 		printf("ROM file needs to be 32k, 64k or 384k in size\n");
 		exit(EXIT_FAILURE);
 	}
 
+	if (newsize || device_filename || last_slot) {
+		if (read_toc(&rom, rom.len, &toc)) {
+			printf("%s has no valid ROM TOC.\n", filename);
+			exit(EXIT_FAILURE);
+		}
+	}
+
 	if (newsize) {
 		size_t oldlen = rom.len;
-		if (resize(&rom, newsize))
+		if (resize(&rom, &toc, newsize))
 			exit(EXIT_FAILURE);
 		if (rom.len != oldlen)
 			changed = 1;
@@ -568,27 +605,18 @@ int main(int argc, char *argv[])
 		device = memorize_file(device_filename);
 		if (check_insertable(device_filename, &device))
 			exit(EXIT_FAILURE);
-		if (replace_file(&rom, DEVICE, &device, 0L))
+		if (replace_file(&rom, &toc, 0, &device, 0))
 			exit(EXIT_FAILURE);
 		changed = 1;
 	}
 
-	if (filesystem1_filename) {
-		filesystem1 = memorize_file(filesystem1_filename);
-		if (check_insertable(filesystem1_filename, &filesystem1))
+	for (i = 1; i <= ROM_TOC_FS_SLOTS; i++) {
+		if (!fs_filename[i])
+			continue;
+		filesystem[i] = memorize_file(fs_filename[i]);
+		if (check_insertable(fs_filename[i], &filesystem[i]))
 			exit(EXIT_FAILURE);
-		if (replace_file(&rom, FILESYSTEM1, &filesystem1,
-				filesystem1_dostype))
-			exit(EXIT_FAILURE);
-		changed = 1;
-	}
-
-	if (filesystem2_filename) {
-		filesystem2 = memorize_file(filesystem2_filename);
-		if (check_insertable(filesystem2_filename, &filesystem2))
-			exit(EXIT_FAILURE);
-		if (replace_file(&rom, FILESYSTEM2, &filesystem2,
-				filesystem2_dostype))
+		if (replace_file(&rom, &toc, i, &filesystem[i], fs_dostype[i]))
 			exit(EXIT_FAILURE);
 		changed = 1;
 	}
@@ -601,12 +629,9 @@ int main(int argc, char *argv[])
 		write_file(output_filename, rom);
 	}
 
-	if (filesystem1.addr)
-		free(filesystem1.addr);
-	if (filesystem2.addr)
-		free(filesystem2.addr);
-	if (device.addr)
-		free(device.addr);
+	for (i = 1; i <= ROM_TOC_FS_SLOTS; i++)
+		free(filesystem[i].addr);
+	free(device.addr);
 	free(rom.addr);
 
 	return 0;

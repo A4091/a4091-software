@@ -229,6 +229,15 @@ For advanced debugging, you can enable serial output by uncommenting various `-D
 
 ## Advanced ROM Customization
 
+Every ROM image ends in a table of contents with the driver and four
+filesystem slots (`romtoc.h` describes the layout). `romtool` fills them:
+each `-F <file> -T <DosType>` goes into the next slot, starting with slot 1,
+and `--slot <n>` picks the slot for the next one. The driver loads a
+filesystem from its slot when the mounter asks for its DosType. The ROMs
+built by `make` carry the CD filesystem in slot 1. A 64KB A4091 ROM with the
+CD filesystem has about 13KB left, so the other slots mostly matter on the
+384KB A4092/A4770 image, which has over 320KB free.
+
 ### Using a Different CD-ROM Filesystem (AmigaOS `CDFileSystem`)
 
 By default, the ROM is built with the **ODFileSystem** ROM profile from `3rdparty/ODFileSystem`. You can replace it with the official `CDFileSystem` from AmigaOS 3.2 (or other versions).
@@ -269,10 +278,10 @@ make CFLAGS=-DDISKLABEL
 
 **Step 3: Add `fat95` to the ROM's Second Slot**
 
-Use `romtool` to add `fat95` to the second filesystem slot (`-F2`). The filesystem type for `fat95` is `FAT` (hex `0x46415420`).
+Use `romtool` to add `fat95` to the second filesystem slot (`--slot 2`), keeping the CD filesystem in the first. The filesystem type for `fat95` is `FAT` (hex `0x46415420`).
 
 ```bash
-./romtool a4091.rom -o a4091_fat95.rom -F2 fat95 -T2 0x46415420
+./romtool a4091_cdfs.rom -o a4091_fat95.rom --slot 2 -F fat95 -T 0x46415420
 ```
 
 This universal ROM will use the default CD-ROM driver for CDs and automatically use `fat95` to mount any hard drive or Zip disk with a FAT partition. This can even enable booting from a FAT-formatted drive.
