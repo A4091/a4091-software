@@ -30,6 +30,7 @@
 #include <stdbool.h>
 
 #include "flash.h"
+#include "oem_flash.h"
 #ifdef FLASH_PARALLEL
 #include "flash_constants.h"
 #endif
@@ -757,6 +758,17 @@ bool flash_erase_sector(ULONG address, ULONG sectorSize)
 bool flash_erase_bank(ULONG address, ULONG sectorSize, ULONG bankSize)
 {
   bool result = false;
+
+  // Only used for the ROM region. Never let it reach the OEM image, NVRAM
+  // and manufacturing data, which must survive updates.
+  if (address >= OEM_FLASH_OFFSET || bankSize > OEM_FLASH_OFFSET - address) {
+    flash_printf("Refusing to erase 0x%lX-0x%lX: it reaches the OEM, NVRAM "
+                 "and manufacturing data at 0x%lX.\n",
+                 (unsigned long)address,
+                 (unsigned long)(address + bankSize - 1),
+                 (unsigned long)OEM_FLASH_OFFSET);
+    return false;
+  }
 
 #ifdef FLASH_SPI
   (void)sectorSize;

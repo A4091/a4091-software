@@ -42,13 +42,16 @@ struct Config* configure(int argc, char *argv[]) {
   if (config == NULL) return NULL;
 
   config->eraseFlash       = false;
+  config->forceErase       = false;
   config->rebootRequired   = false;
   config->assumeYes        = false;
   config->nvramFlash       = false;
   config->nvramCommand     = NULL;
 
   for (int i=1; i<argc; i++) {
-    if (argv[i][0] == '-') {
+    if (strcmp(argv[i], "--force") == 0) {
+      config->forceErase = true;
+    } else if (argv[i][0] == '-') {
       switch(argv[i][1]) {
         case 'W':
           if (i+1 < argc) {
@@ -104,6 +107,10 @@ struct Config* configure(int argc, char *argv[]) {
       printf("a4092flash: -R, -W are mutually exclusive.\n");
       error = true;
   }
+  if (config->forceErase == true && config->eraseFlash == false) {
+      printf("a4092flash: --force is only valid with -E.\n");
+      error = true;
+  }
 
   if (error) {
     FreeMem(config,sizeof(struct Config));
@@ -118,12 +125,14 @@ struct Config* configure(int argc, char *argv[]) {
 */
 void usage(void) {
     printf("\nUsage: a4092flash [--gui|-G]\n");
-    printf("       a4092flash [-Y] { -R <a4092.rom> | -W <a4092.rom> | -E | -P | -F <nvram_cmd> }\n\n");
+    printf("       a4092flash [-Y] { -R <a4092.rom> | -W <a4092.rom> | -E [--force] | -P | -F <nvram_cmd> }\n\n");
     printf("       --gui | -G - Start the Workbench GUI from CLI.\n");
     printf("       -Y assume YES as answer to all questions\n");
     printf("       -R <a4092.rom> - Read A4092 ROM region to file\n");
     printf("       -W <a4092.rom> - Flash A4092 ROM from file (plain or ZX0)\n");
-    printf("       -E Erase flash.\n");
+    printf("       -E Erase the ROM region (keeps OEM, NVRAM, manufacturing data).\n");
+    printf("       -E --force Erase the whole flash, including OEM, NVRAM and\n");
+    printf("          manufacturing data. They cannot be restored by a4092flash.\n");
     printf("       -P Probe flash.\n");
     printf("       -B Reboot.\n");
     printf("       -F <nvram_cmd> - NVRAM operations (semicolon-separated):\n");

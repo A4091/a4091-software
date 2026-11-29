@@ -717,6 +717,11 @@ static BOOL ui_erase_region(struct UiContext *ctx, ULONG address, ULONG size,
     if (size == 0 || chunkSize == 0)
         return FALSE;
 
+    // Only used for the ROM region. Never let it reach the OEM image, NVRAM
+    // and manufacturing data, which must survive updates.
+    if (address >= ROM_REGION_SIZE || size > ROM_REGION_SIZE - address)
+        return FALSE;
+
     progress.ctx = ctx;
     progress.totalSize = size;
     progress.startPercent = startPercent;
