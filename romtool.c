@@ -36,7 +36,7 @@
 #include <sys/stat.h>
 #include <arpa/inet.h>
 
-#define ROMTOOL_VERSION "v0.4 (2025-11-28)"
+#define ROMTOOL_VERSION "v0.5 (2026-11-29)"
 
 #ifndef O_BINARY
 #define O_BINARY 0
@@ -60,6 +60,68 @@ struct rom_inventory {
 	uint32_t signature[2];
 };
 
+/*
+ * Supported image sizes. The A4091 takes 32kB or 64kB EPROMs; the A4092
+ * and A4770 map a 384kB ROM region out of their SPI flash. The TOC always
+ * sits in the last bytes of the image.
+ */
+static const size_t rom_sizes[] = { 32 * 1024, 64 * 1024, 384 * 1024 };
+#define NUM_ROM_SIZES (sizeof(rom_sizes) / sizeof(rom_sizes[0]))
+
+static int valid_rom_size(size_t len)
+{
+	unsigned int i;
+	for (i = 0; i < NUM_ROM_SIZES; i++)
+		if (rom_sizes[i] == len)
+			return 1;
+	return 0;
+}
+
+static struct rom_inventory *inventory_at(struct file *rom, size_t size)
+{
+	return (struct rom_inventory *)(rom->addr + size -
+			sizeof(struct rom_inventory));
+}
+
+static int has_signature(const struct rom_inventory *inv)
+{
+	return ntohl(inv->signature[0]) == 0xFFFF5352 &&
+		ntohl(inv->signature[1]) == 0x2F434448;
+}
+
+/* End of the last file in the image (the boot code if there is none) */
+static uint32_t used_end(const struct rom_inventory *inv)
+{
+	uint32_t end = ntohl(inv->device_offset) + ntohl(inv->device_len);
+	if (inv->filesystem1_len &&
+	    ntohl(inv->filesystem1_offset) + ntohl(inv->filesystem1_len) > end)
+		end = ntohl(inv->filesystem1_offset) + ntohl(inv->filesystem1_len);
+	if (inv->filesystem2_len &&
+	    ntohl(inv->filesystem2_offset) + ntohl(inv->filesystem2_len) > end)
+		end = ntohl(inv->filesystem2_offset) + ntohl(inv->filesystem2_len);
+	return end;
+}
+
+/*
+ * The boot code and the driver look for the TOC at the end of each
+ * supported size, smallest first. A larger image must therefore not
+ * carry a signature at the end of a smaller size, or that one wins.
+ */
+static int check_shadow_signature(struct file *rom)
+{
+	unsigned int i;
+	for (i = 0; i < NUM_ROM_SIZES && rom_sizes[i] < rom->len; i++) {
+		if (has_signature(inventory_at(rom, rom_sizes[i]))) {
+			printf("Error: %zukB image has a ROM signature at the "
+			       "end of its first %zukB.\n"
+			       "The boot code would use that one instead.\n",
+			       rom->len / 1024, rom_sizes[i] / 1024);
+			return -1;
+		}
+	}
+	return 0;
+}
+
 int is_compressed(char *image)
 {
 	uint32_t *file = (uint32_t *)image;
@@ -72,18 +134,16 @@ int is_compressed(char *image)
 
 void inventory(char *filename, struct file *rom)
 {
-	struct rom_inventory *inv = (struct rom_inventory *)(rom->addr + rom->len -
-			sizeof(struct rom_inventory));
+	struct rom_inventory *inv = inventory_at(rom, rom->len);
 
-	if (ntohl(inv->signature[0]) != 0xFFFF5352 ||
-		ntohl(inv->signature[1]) != 0x2F434448) {
-		printf("%s: %dkB SCSI ROM image. Signature: %08x%08x (INVALID)\n\n",
-			filename, (rom->len==32768) ? 32:64,
+	if (!has_signature(inv)) {
+		printf("%s: %zukB SCSI ROM image. Signature: %08x%08x (INVALID)\n\n",
+			filename, rom->len / 1024,
 			ntohl(inv->signature[0]), ntohl(inv->signature[1]));
 		return;
 	}
-	printf("%s: %dkB SCSI ROM image. Signature: OK\n\n",
-			filename, (rom->len==32768) ? 32:64);
+	printf("%s: %zukB SCSI ROM image. Signature: OK\n\n",
+			filename, rom->len / 1024);
 
 	printf(" ROM header:   offset = 0x000000 length = 0x%06x\n",
 			ntohl(inv->device_offset));
@@ -135,46 +195,36 @@ char *file_backup(char *addr, size_t len)
 
 int resize(struct file *rom, int newsize)
 {
-	if ((newsize * 1024) == rom->len) {
-		printf("Skip resize, ROM is already %dkb\n", newsize);
+	size_t newlen = (size_t)newsize * 1024;
+
+	if (newlen == rom->len) {
+		printf("Skip resize, ROM is already %dkB\n", newsize);
 		return 0;
 	}
 
-	struct rom_inventory *inv = (struct rom_inventory *)(rom->addr + rom->len -
-			sizeof(struct rom_inventory));
-	struct rom_inventory backup = *inv;
+	struct rom_inventory backup = *inventory_at(rom, rom->len);
+	uint32_t used = used_end(&backup);
 
-	int freebytes = rom->len - sizeof(struct rom_inventory) - ntohl(inv->device_offset);
-	if (inv->filesystem1_len)
-		freebytes -= ntohl(inv->filesystem1_len);
-	if (inv->filesystem2_len)
-		freebytes -= ntohl(inv->filesystem2_len);
-	if (inv->device_len)
-		freebytes -= ntohl(inv->device_len);
-
-	if (newsize == 32 && freebytes < 32768) {
-			printf("Not enough free space to resize. Missing %d bytes.\n",
-					32768 - freebytes);
-			return -1;
+	if (used > newlen - sizeof(struct rom_inventory)) {
+		printf("Not enough free space to resize. Missing %zu bytes.\n",
+				used - (newlen - sizeof(struct rom_inventory)));
+		return -1;
 	}
 
-	char *new_addr = malloc(newsize * 1024);
+	char *new_addr = malloc(newlen);
 	if (!new_addr) {
 		printf("Out of memory.\n");
 		exit(EXIT_FAILURE);
 	}
 
-	if (newsize == 64)
-		memset(new_addr + 32*1024, 0xff, 32*1024);
-
-	memcpy(new_addr, rom->addr, 32 * 1024);
+	/* Keep the files, drop the old TOC, fill the rest with 0xff */
+	memset(new_addr, 0xff, newlen);
+	memcpy(new_addr, rom->addr, used);
 	free(rom->addr);
 	rom->addr = new_addr;
-	rom->len = newsize * 1024;
+	rom->len = newlen;
 
-	inv = (struct rom_inventory *)(rom->addr + rom->len -
-		sizeof(struct rom_inventory));
-	*inv=backup;
+	*inventory_at(rom, rom->len) = backup;
 
 	return 0;
 }
@@ -239,10 +289,9 @@ int write_file(char *filename, struct file rom)
 
 int replace_file(struct file *rom, int num, struct file *file_to_insert, int dostype)
 {
-	struct rom_inventory *inv = (struct rom_inventory *)(rom->addr + rom->len -
-			sizeof(struct rom_inventory));
+	struct rom_inventory *inv = inventory_at(rom, rom->len);
 
-	int new_space = 0;
+	size_t new_space = 0;
 	struct file local_filesystem1 = {NULL,0},
 		    local_filesystem2 = {NULL,0},
 		    device_content    = {NULL,0};
@@ -301,8 +350,8 @@ int replace_file(struct file *rom, int num, struct file *file_to_insert, int dos
 	}
 
 	if (new_space > rom->len) {
-		printf("File can not fit into image (%zd bytes too big)\n",
-				new_space - rom->len);
+		printf("File can not fit into %zukB image (%zu bytes too big)\n",
+				rom->len / 1024, new_space - rom->len);
 		// Free any allocated backups before returning
 		if (device_content_is_backup && device_content.addr) free(device_content.addr);
 		if (filesystem1_is_backup && local_filesystem1.addr) free(local_filesystem1.addr);
@@ -363,7 +412,7 @@ static void print_usage(const char *name)
 	       "   -F | --filesystem <filename>          path to CDFileSystem\n"
 	       "   -T | --dostype <val>                  DosType (eg. 0x43443031), required with -F\n"
 	       "   -s | --skip                           skip first filesystem slot\n"
-	       "   -r | --resize [32|64}                 resize rom image to 32kB or 64kB\n"
+	       "   -r | --resize [32|64|384]             resize rom image to 32kB, 64kB or 384kB\n"
 	       "   -v | --version:                       print the version\n"
 	       "   -h | --help:                          print this help\n\n");
 }
@@ -434,8 +483,8 @@ int main(int argc, char *argv[])
 			break;
 		case 'r':
 			newsize = strtoul(optarg, NULL, 0);
-			if (newsize != 32 && newsize != 64) {
-				printf("Option --resize only supports 32 and 64.\n");
+			if (!valid_rom_size((size_t)newsize * 1024)) {
+				printf("Option --resize only supports 32, 64 and 384.\n");
 				exit(EXIT_FAILURE);
 			}
 			break;
@@ -479,15 +528,16 @@ int main(int argc, char *argv[])
 	//int size = rom.len;
 	//char *image = rom.addr;
 
-	if (rom.len != (32*1024) && rom.len != (64*1024)) {
-		printf("ROM file needs to be 32k or 64k in size\n");
+	if (!valid_rom_size(rom.len)) {
+		printf("ROM file needs to be 32k, 64k or 384k in size\n");
 		exit(EXIT_FAILURE);
 	}
 
 	if (newsize) {
+		size_t oldlen = rom.len;
 		if (resize(&rom, newsize))
 			exit(EXIT_FAILURE);
-		if (newsize * 1024 != rom.len)
+		if (rom.len != oldlen)
 			changed = 1;
 	}
 
@@ -495,28 +545,34 @@ int main(int argc, char *argv[])
 
 	if (device_filename) {
 		device = memorize_file(device_filename);
-		replace_file(&rom, DEVICE, &device, 0L);
+		if (replace_file(&rom, DEVICE, &device, 0L))
+			exit(EXIT_FAILURE);
 		changed = 1;
 	}
 
 	if (filesystem1_filename) {
 		filesystem1 = memorize_file(filesystem1_filename);
-		replace_file(&rom, FILESYSTEM1, &filesystem1,
-				filesystem1_dostype);
+		if (replace_file(&rom, FILESYSTEM1, &filesystem1,
+				filesystem1_dostype))
+			exit(EXIT_FAILURE);
 		changed = 1;
 	}
 
 	if (filesystem2_filename) {
 		filesystem2 = memorize_file(filesystem2_filename);
-		replace_file(&rom, FILESYSTEM2, &filesystem2,
-				filesystem2_dostype);
+		if (replace_file(&rom, FILESYSTEM2, &filesystem2,
+				filesystem2_dostype))
+			exit(EXIT_FAILURE);
 		changed = 1;
 	}
 
 	inventory(output_filename, &rom);
 
-	if (changed)
+	if (changed) {
+		if (check_shadow_signature(&rom))
+			exit(EXIT_FAILURE);
 		write_file(output_filename, rom);
+	}
 
 	if (filesystem1.addr)
 		free(filesystem1.addr);
