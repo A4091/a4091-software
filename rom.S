@@ -29,6 +29,13 @@ PRODUCT_ID      EQU      84       ; A4091
         ENDC
         ENDC
 
+;----- Size of the ROM image. The A4091 takes a 32kB or 64kB EPROM; the
+;       A4092 and A4770 map a larger ROM region out of their SPI flash.
+;       The Makefile passes the board's size in ROM_SIZE.
+        IFND    ROM_SIZE
+ROM_SIZE        EQU     65536
+        ENDC
+
 ZORRO_III      EQU     $80
 AUTOBOOT_ROM   EQU     $10
 BOARDSIZE_16MB EQU     $00
@@ -211,13 +218,33 @@ DiagEntry
         move.l #(32768-4),d0
         bsr RomFetch32At
         cmp.l #$2f434448,d0
+        IF ROM_SIZE>65536
+        bne .trylarge
+        ELSE
         bne .gorelocate ; not 32 or 64k, you're on your own.
+        ENDC
 
 	; 32k rom
         move.l #(32768-12),d0 ; devicelen
         bsr RomFetch32At
         tst.l d0 ; No device len?
         bne .gorelocate
+
+        IF ROM_SIZE>65536
+        bra .no_resident
+
+.trylarge
+        move.l #(ROM_SIZE-4),d0
+        bsr RomFetch32At
+        cmp.l #$2f434448,d0
+        bne .gorelocate ; no known ROM size, you're on your own.
+
+        ; large (A4092/A4770 flash) rom
+        move.l #(ROM_SIZE-12),d0 ; devicelen
+        bsr RomFetch32At
+        tst.l d0 ; No device len?
+        bne .gorelocate
+        ENDC
 
 .no_resident
         unlk    a4      ; deallocate ReadHandle
