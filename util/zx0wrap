@@ -6,10 +6,14 @@
 # one so we can recognize compressed files during relocation.
 #
 # 00 "ZX0" magic
-# 03 Version byte
+# 03 Version byte (2)
 # 04 Decompressed size
 # 08 Compressed size
-# 0C beginning of compressed data
+# 0C CRC32 of the decompressed data (the zlib/gzip CRC)
+# 10 beginning of compressed data
+#
+# reloc.S skips the CRC32, a4092flash checks it. Both only read this
+# version of the header.
 #
 
 set -e
@@ -41,6 +45,14 @@ write_be32() {
     printf "\\$(printf '%03o' $(($1 & 0xff)))"
 }
 
+# CRC32 of a file, taken from the trailer gzip writes (little endian)
+get_crc32() {
+    gzip -c < "$1" | tail -c 8 | head -c 4 | od -An -tu1 | {
+        read -r b0 b1 b2 b3
+        echo $((b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)))
+    }
+}
+
 # Function to get the size of a file in bytes
 get_file_size() {
     wc -c < "$1" | tr -d '[:space:]'
@@ -60,9 +72,10 @@ fi
 USIZE=$(get_file_size "$INPUT")
 CSIZE=$(get_file_size "$TEMP")
 {
-  printf 'ZX0\001'
+  printf 'ZX0\002'
   write_be32 "$USIZE"
   write_be32 "$CSIZE"
+  write_be32 "$(get_crc32 "$INPUT")"
   cat "$TEMP"
 } > "$OUTPUT"
 
