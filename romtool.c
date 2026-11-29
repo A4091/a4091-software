@@ -122,6 +122,23 @@ static int check_shadow_signature(struct file *rom)
 	return 0;
 }
 
+/*
+ * reloc.S only reads version 2 zx0wrap headers. A file with any other
+ * version would be mistaken for an uncompressed hunk file.
+ */
+static int check_insertable(const char *filename, struct file *f)
+{
+	const unsigned char *b = (const unsigned char *)f->addr;
+	if (f->len >= 4 && b[0] == 'Z' && b[1] == 'X' && b[2] == '0' &&
+	    b[3] != 2) {
+		printf("Error: %s has a version %d ZX0 header; the ROM code "
+		       "only reads version 2.\nCompress it again with "
+		       "util/zx0wrap.\n", filename, b[3]);
+		return -1;
+	}
+	return 0;
+}
+
 int is_compressed(char *image)
 {
 	uint32_t *file = (uint32_t *)image;
@@ -129,7 +146,11 @@ int is_compressed(char *image)
 		printf("rnc compressed (%x uncompressed)", ntohl(file[1]));
 	if (ntohl(file[0]) == 0x5a583001)
 		printf("zx0 compressed (%x uncompressed)", ntohl(file[1]));
-	return (ntohl(file[0]) == 0x524e4301 || ntohl(file[0]) == 0x5a583001);
+	if (ntohl(file[0]) == 0x5a583002)
+		printf("zx0 compressed (%x uncompressed, crc32 %08x)",
+		       ntohl(file[1]), ntohl(file[3]));
+	return (ntohl(file[0]) == 0x524e4301 || ntohl(file[0]) == 0x5a583001 ||
+		ntohl(file[0]) == 0x5a583002);
 }
 
 void inventory(char *filename, struct file *rom)
@@ -545,6 +566,8 @@ int main(int argc, char *argv[])
 
 	if (device_filename) {
 		device = memorize_file(device_filename);
+		if (check_insertable(device_filename, &device))
+			exit(EXIT_FAILURE);
 		if (replace_file(&rom, DEVICE, &device, 0L))
 			exit(EXIT_FAILURE);
 		changed = 1;
@@ -552,6 +575,8 @@ int main(int argc, char *argv[])
 
 	if (filesystem1_filename) {
 		filesystem1 = memorize_file(filesystem1_filename);
+		if (check_insertable(filesystem1_filename, &filesystem1))
+			exit(EXIT_FAILURE);
 		if (replace_file(&rom, FILESYSTEM1, &filesystem1,
 				filesystem1_dostype))
 			exit(EXIT_FAILURE);
@@ -560,6 +585,8 @@ int main(int argc, char *argv[])
 
 	if (filesystem2_filename) {
 		filesystem2 = memorize_file(filesystem2_filename);
+		if (check_insertable(filesystem2_filename, &filesystem2))
+			exit(EXIT_FAILURE);
 		if (replace_file(&rom, FILESYSTEM2, &filesystem2,
 				filesystem2_dostype))
 			exit(EXIT_FAILURE);

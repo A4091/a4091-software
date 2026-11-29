@@ -41,7 +41,7 @@ _relocate
 
         ; fetch file header
         bsr     RomFetch32
-        cmp.l   #$5a583001,d0 ; Are we zx0 compressed?
+        cmp.l   #$5a583002,d0 ; Are we zx0 compressed? (see util/zx0wrap)
         beq.b   .decompress
 
         bsr     .real_relocate
@@ -62,6 +62,8 @@ _relocate
 
         bsr RomFetch32 ; Read compressed size
         move.l  d0,d5
+        bsr     RomFetch32 ; Skip the CRC32, tools check it
+        move.l  d5,d0
         addq    #3,d0  ; padding
         and.b   #-4,d0 ; align
         moveq   #MEMF_PUBLIC,d1
