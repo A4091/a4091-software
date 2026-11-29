@@ -100,7 +100,8 @@ FLASH_TOOLS := $(FLASH_DIR)/a4092flash $(FLASH_DIR)/mfgtool
 TOOLS := $(PROGU) $(PROGD) $(FLASH_TOOLS)
 DISK_FILES := $(PROG) $(BOARD_DEBUGGER)
 ifneq (,$(filter $(DEVNAME),a4092 a4770))
-DISK_FILES += $(ROM_CD)
+# The disk carries the flash image ZX0 compressed; a4092flash unpacks it.
+DISK_FILES += $(ROM_CD).zx0
 endif
 
 HOSTCC  ?= cc

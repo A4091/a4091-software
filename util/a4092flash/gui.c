@@ -381,14 +381,14 @@ static void ui_set_default_rom_target(enum boardType type, char *drawer,
 
     switch (type) {
         case BOARD_A4770:
-            strncpy(file, "a4770_cdfs.rom", file_len - 1);
+            strncpy(file, "a4770_cdfs.rom.zx0", file_len - 1);
             break;
         case BOARD_A4091:
         case BOARD_A4092:
-            strncpy(file, "a4092_cdfs.rom", file_len - 1);
+            strncpy(file, "a4092_cdfs.rom.zx0", file_len - 1);
             break;
         default:
-            strncpy(file, "a4092_cdfs.rom", file_len - 1);
+            strncpy(file, "a4092_cdfs.rom.zx0", file_len - 1);
             break;
     }
 
