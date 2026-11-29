@@ -90,6 +90,10 @@ The A4091 ROM can be written to a 32KB or 64KB EPROM or EEPROM. For the ReA4091,
 
 Use a standard EPROM programmer to write the `.rom` file to the chip.
 
+The A4092 and A4770 keep their ROM in a 512KB SPI flash and are updated in
+the machine with `a4092flash`. Their ROM images are 384KB: the ROM region
+covers the flash below the OEM boot image, NVRAM and manufacturing data.
+
 ---
 
 ## 🏛️ Architectural Overview

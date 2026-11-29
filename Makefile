@@ -54,6 +54,17 @@ else
 $(error Unknown build target! Please set DEVICE to A4091, A4092, A4770, A4000T or A4000T770.)
 endif
 
+# Size of the ROM image. The A4091 takes a 64kB EPROM (romtool can shrink
+# the image to 32kB). The A4092 and A4770 map a 384kB ROM region out of
+# their 512kB SPI flash, below the OEM image, NVRAM and manufacturing data.
+ifneq (,$(filter $(DEVNAME),a4092 a4770))
+ROM_SIZE := 393216
+else
+ROM_SIZE := 65536
+endif
+TARGETCFLAGS += -DROM_SIZE=$(ROM_SIZE)
+TARGETAFLAGS += -DROM_SIZE=$(ROM_SIZE)
+
 OBJDIR  ?= objs-$(DEVICE)
 
 ROM	:= $(DEVNAME).rom
@@ -340,10 +351,14 @@ $(OBJDIR)/romtool: romtool.c | $(OBJDIR)
 	@echo Building $@
 	$(QUIET)$(HOSTCC) -O2 -Wall $^ -o $@
 
-$(ROM_ND): $(OBJSROM) rom.ld
+# rom.ld lays the image out as 64kB; romtool grows it to the board's size.
+$(ROM_ND): $(OBJSROM) rom.ld $(OBJDIR)/romtool
 	@echo Building $@
 	$(QUIET)$(VLINK) -Trom.ld -brawbin1 -o $@ $(filter %.o, $^)
 	$(QUIET)test `wc -c < $@` -le 32768 && printf "${green}ROM $@ fits in 32k${end}\n" || ( test `wc -c < $@` -gt 65536 && printf "${red}ROM $@ FILE EXCEEDS 64K!${end}\n" || printf "${yellow}ROM $@ fits in 64k${end}\n" )
+ifneq ($(ROM_SIZE),65536)
+	$(QUIET)out=$$($(OBJDIR)/romtool $@ --resize $$(($(ROM_SIZE) / 1024))) || { echo "$$out"; exit 1; }
+endif
 
 $(ROM): $(ROM_ND) $(PROG).zx0 $(OBJDIR)/romtool
 	@echo Building $@

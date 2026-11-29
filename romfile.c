@@ -106,39 +106,60 @@ static uint32_t RomFetch32(uint32_t offset)
     return ret;
 }
 
+/*
+ * The ROM TOC sits at the end of the image. The A4091 takes 32kB or 64kB
+ * EPROMs; the A4092 and A4770 also map a larger ROM region (ROM_SIZE) out
+ * of their flash. Look at the smallest size first, like the boot code.
+ */
+#ifndef ROM_SIZE
+#define ROM_SIZE (64 * 1024)
+#endif
+static const uint32_t rom_sizes[] = {
+    32 * 1024, 64 * 1024,
+#if ROM_SIZE > 64 * 1024
+    ROM_SIZE,
+#endif
+};
+
 static void parse_romfiles(romfiles_t *rom)
 {
-    int i;
+    uint32_t end = 0;
+    unsigned int i;
 
     /* If no end-of-rom signature is found below, all slots stay empty */
     memset(rom, 0, sizeof(*rom));
 
-    for (i=1; i<=2; i++) {
+    for (i = 0; i < sizeof(rom_sizes) / sizeof(rom_sizes[0]); i++) {
         /* Look for end-of-rom signature */
-        if (RomFetch32((i*32*1024)-8) == 0xffff5352 &&
-                RomFetch32((i*32*1024)-4) == 0x2f434448) {
-
-            rom->romfile_len[0]=RomFetch32((i*32*1024) - 12);
-            if (rom->romfile_len[0])
-                rom->romfile[0]=RomFetch32((i*32*1024) - 16);
-
-            rom->romfile_len[1]=RomFetch32((i*32*1024) - 20);
-            if (rom->romfile_len[1]) {
-                rom->romfile[1]=RomFetch32((i*32*1024) - 24);
-                rom->romfile_dostype[1]=RomFetch32((i*32*1024) - 28);
-            }
-
-            rom->romfile_len[2]=RomFetch32((i*32*1024) - 32);
-            if (rom->romfile_len[2]) {
-                rom->romfile[2]=RomFetch32((i*32*1024) - 36);
-                rom->romfile_dostype[2]=RomFetch32((i*32*1024) - 40);
-            }
-
+        if (RomFetch32(rom_sizes[i] - 8) == 0xffff5352 &&
+                RomFetch32(rom_sizes[i] - 4) == 0x2f434448) {
+            end = rom_sizes[i];
             break;
         }
     }
 
-    printf("Detected %dkB ROM.\n", i*32);
+    if (end == 0) {
+        printf("No ROM signature found.\n");
+        return;
+    }
+
+    rom->romfile_len[0]=RomFetch32(end - 12);
+    if (rom->romfile_len[0])
+        rom->romfile[0]=RomFetch32(end - 16);
+
+    rom->romfile_len[1]=RomFetch32(end - 20);
+    if (rom->romfile_len[1]) {
+        rom->romfile[1]=RomFetch32(end - 24);
+        rom->romfile_dostype[1]=RomFetch32(end - 28);
+    }
+
+    rom->romfile_len[2]=RomFetch32(end - 32);
+    if (rom->romfile_len[2]) {
+        rom->romfile[2]=RomFetch32(end - 36);
+        rom->romfile_dostype[2]=RomFetch32(end - 40);
+    }
+
+    printf("Detected %lukB ROM.\n", end / 1024);
     if(rom->romfile_len[0]) {
         printf("  Driver @ 0x%05lx (%lu bytes)\n", rom->romfile[0], rom->romfile_len[0]);
 
