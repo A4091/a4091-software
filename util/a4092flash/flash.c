@@ -542,6 +542,32 @@ void flash_writeByte(ULONG address, UBYTE data)
 }
 
 /**
+ * flash_writeBuf
+ *
+ * @brief Program a buffer into erased flash (dispatches to SPI or parallel)
+ * @param address Starting address
+ * @param buf Data to write
+ * @param len Number of bytes to write
+ * @return true on success
+ */
+bool flash_writeBuf(ULONG address, const UBYTE *buf, ULONG len)
+{
+#ifdef FLASH_SPI
+  if (current_flash_type == FLASH_TYPE_SPI) {
+    return spi_flash_writeBuf(address, buf, len);
+  }
+#endif
+#ifdef FLASH_PARALLEL
+  if (current_flash_type == FLASH_TYPE_PARALLEL) {
+    for (ULONG i = 0; i < len; i++)
+      parallel_flash_writeByte(address + i, buf[i]);
+    return true;
+  }
+#endif
+  return false;
+}
+
+/**
  * flash_verify_erased
  *
  * @brief Verify that a flash region contains only 0xFF bytes
@@ -593,21 +619,34 @@ static bool flash_verify_erased(ULONG address, ULONG size,
                                 ULONG total)
 {
   bool failed = false;
-  UBYTE d;
+  UBYTE buf[64];
   ULONG verified = 0;
+  ULONG chunk;
 
   flash_printf("Verifying erase from 0x%08lX (%lu bytes)...\n",
                       (unsigned long)address, (unsigned long)size);
 
-  for (ULONG i = address; i < address + size; i++) {
-    d = flash_readByte(i);
-    if (d != 0xFF) {
+  /* Read in small chunks: one SPI transaction per byte is slow over a
+   * 384KB ROM region. Report the first bad byte only. */
+  while (verified < size) {
+    chunk = (size - verified < sizeof(buf)) ? size - verified : sizeof(buf);
+
+    if (!flash_readBuf(address + verified, buf, chunk)) {
+      flash_printf("Erase verify: read failed at 0x%08lX\n",
+                          (unsigned long)(address + verified));
       failed = true;
-      flash_printf("Erase verify failed at 0x%08lX: expected 0xFF, got 0x%02X\n",
-                          (unsigned long)i, d);
+      break;
     }
 
-    verified++;
+    for (ULONG j = 0; j < chunk && !failed; j++) {
+      if (buf[j] != 0xFF) {
+        failed = true;
+        flash_printf("Erase verify failed at 0x%08lX: expected 0xFF, got 0x%02X\n",
+                            (unsigned long)(address + verified + j), buf[j]);
+      }
+    }
+
+    verified += chunk;
     if (progressFn &&
         ((verified % FLASH_VERIFY_PROGRESS_CHUNK) == 0 || verified == size)) {
       flash_emit_erase_progress(progressFn, progressCtx,

@@ -90,7 +90,6 @@ extern struct ExpansionBase *ExpansionBase;
 #define UI_PROGRESS_BG_PEN 0
 #define UI_PROGRESS_FG_PEN 3
 #define UI_PROGRESS_TEXT_PEN 1
-#define UI_MIN_ROM_ERASE_SIZE 65536
 #define UI_WINDOW_HEIGHT 168
 
 static BOOL ui_begin_flash_access(void)
@@ -673,31 +672,7 @@ static void ui_set_progress_fraction(struct UiContext *ctx, ULONG done,
 
 static ULONG ui_rom_region_size(const struct UiContext *ctx)
 {
-    ULONG romRegionSize = ctx->board.flashSize;
-
-    if (romRegionSize > OEM_FLASH_OFFSET)
-        romRegionSize = OEM_FLASH_OFFSET;
-
-    return romRegionSize;
-}
-
-static ULONG ui_program_erase_size(const struct UiContext *ctx)
-{
-    ULONG eraseSize = ctx->bufferSize;
-    ULONG romRegionSize = ui_rom_region_size(ctx);
-
-    if (eraseSize < UI_MIN_ROM_ERASE_SIZE)
-        eraseSize = UI_MIN_ROM_ERASE_SIZE;
-
-    if (ctx->board.sectorSize && (eraseSize % ctx->board.sectorSize) != 0) {
-        eraseSize = ((eraseSize + ctx->board.sectorSize - 1) /
-                     ctx->board.sectorSize) * ctx->board.sectorSize;
-    }
-
-    if (eraseSize > romRegionSize)
-        eraseSize = romRegionSize;
-
-    return eraseSize;
+    return rom_region_size(ctx->board.flashSize);
 }
 
 struct UiEraseProgress {
@@ -1442,7 +1417,9 @@ static void ui_handle_program_flash(struct UiContext *ctx)
         return;
     }
 
-    eraseSize = ui_program_erase_size(ctx);
+    /* Erase the whole ROM region, whatever the image size, so no TOC of
+     * an older, larger image survives behind a smaller one. */
+    eraseSize = romRegionSize;
     if (eraseSize == 0 || ctx->board.sectorSize == 0) {
         ui_end_flash_access();
         ui_request(ctx->window, "Program Flash",

@@ -5,6 +5,13 @@
 
 #include "main.h"
 #include "mfg_flash.h"
+#include "oem_flash.h"
+
+/*
+ * ROM region of the A4092/A4770 flash: everything below the OEM image,
+ * NVRAM and manufacturing data. ROM images up to this size can be flashed.
+ */
+#define ROM_REGION_SIZE OEM_FLASH_OFFSET
 
 enum boardType {
   BOARD_NONE = 0,
@@ -39,6 +46,8 @@ const char *board_type_display_name(enum boardType type);
 enum boardType board_type_from_configdev(const struct ConfigDev *cd);
 void summarize_rom_buffer(UBYTE *buffer, ULONG size, struct romInfo *info);
 BOOL inspect_flash_contents(ULONG flashSize, struct romInfo *info);
+BOOL detect_rom_size_in_flash(ULONG flashSize, ULONG *image_size);
+ULONG rom_region_size(ULONG flashSize);
 BOOL read_mfg_data(struct mfg_data *mfg, BOOL *checksum_ok);
 
 #endif
