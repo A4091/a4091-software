@@ -385,36 +385,38 @@ int main(int argc, char *argv[])
 
           // Ask the user if they wish to update this board
           if ((config->writeFlash || config->eraseFlash) && !promptUser(config)) continue;
-          if (config->eraseFlash) {
-            printf("Erasing whole flash.\n");
+
+          if (config->eraseFlash && config->forceErase) {
+            // Only on explicit request: this destroys the OEM image, NVRAM
+            // and the board's manufacturing data.
+            printf("Erasing whole flash, including OEM, NVRAM and manufacturing data.\n");
             if (!flash_erase_chip()) {
               fprintf(stderr, "ERROR: Flash erase/verify failed!\n");
+              rc = 5;
+              goto exit;
+            }
+          } else if (config->eraseFlash ||
+                     (config->writeFlash && config->scsi_rom_filename)) {
+            // -E and -W erase the ROM region (0x00000 up to the OEM image)
+            // and nothing else: the OEM image, NVRAM and manufacturing data
+            // above it must survive updates. Erasing all of it also means
+            // no TOC of an older, larger image survives behind a smaller one.
+            if (sectorSize == 0 || romRegion == 0) {
+              printf("Error: unknown erase geometry for this flash part, not erasing.\n");
+              board_errors = 1;
+              continue;
+            }
+            printf("Erasing ROM region 0x000000-0x%06lX (%luKB).\n",
+                   (unsigned long)(romRegion - 1),
+                   (unsigned long)(romRegion / 1024));
+            if (!flash_erase_bank(0, sectorSize, romRegion)) {
+              fprintf(stderr, "ERROR: ROM region erase/verify failed!\n");
               rc = 5;
               goto exit;
             }
           }
 
           if (config->writeFlash && config->scsi_rom_filename) {
-            if (config->eraseFlash == false) {
-              if (sectorSize > 0) {
-                // Erase the whole ROM region so no TOC of an older,
-                // larger image survives behind a smaller one.
-                printf("Erasing %luKB ROM region.\n",
-                       (unsigned long)(romRegion / 1024));
-                if (!flash_erase_bank(0, sectorSize, romRegion)) {
-                  fprintf(stderr, "ERROR: ROM region erase/verify failed!\n");
-                  rc = 5;
-                  goto exit;
-                }
-              } else {
-                printf("Erasing whole flash.\n");
-                if (!flash_erase_chip()) {
-                  fprintf(stderr, "ERROR: Flash erase/verify failed!\n");
-                  rc = 5;
-                  goto exit;
-                }
-              }
-            }
             printf("Writing %s ROM image to flash memory.\n", board_name);
             if (!writeBufToFlash(&board, driver_buffer, board.flashbase, romSize)) {
               fprintf(stderr, "ERROR: Flash write/verify failed!\n");
