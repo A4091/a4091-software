@@ -35,10 +35,6 @@
 #include "config.h"
 #include "nvram_flash.h"
 
-#define A4091_ROM_MAGIC1 0xFFFF5352
-#define A4091_ROM_MAGIC2 0x2F434448
-#define MAX_ROM_INSPECT_SIZE (64 * 1024)
-
 const char ver[] = VERSION_STRING;
 
 /* The GUI path has a large stack frame after GadTools/status/progress support.
@@ -260,7 +256,7 @@ int main(int argc, char *argv[])
   int a4092_found = 0;
   int board_errors = 0;
 
-  void *driver_buffer = NULL;
+  UBYTE *driver_buffer = NULL;
 
   ULONG romSize    = 0;
 
@@ -390,30 +386,31 @@ int main(int argc, char *argv[])
                  board_name, (int)cd->cd_BoardAddr);
 
         {
+          // Everything below the OEM image, NVRAM and manufacturing data
+          ULONG romRegion = rom_region_size(flashSize);
+
           // Display version information before prompting
           if (config->writeFlash && driver_buffer) {
             struct romInfo flash_info;
             struct romInfo file_info;
-            ULONG inspect_size = (flashSize < MAX_ROM_INSPECT_SIZE) ? flashSize : MAX_ROM_INSPECT_SIZE;
-            char *flash_buf = AllocMem(inspect_size, 0);
 
-            if (flash_buf) {
-              flash_readBuf(0, (UBYTE *)flash_buf, inspect_size);
-              summarize_rom_buffer((UBYTE *)flash_buf, inspect_size, &flash_info);
-
-              printf("  Installed: ");
-              printf("%s\n", flash_info.summary);
-              FreeMem(flash_buf, inspect_size);
-            }
+            inspect_flash_contents(flashSize, &flash_info);
+            printf("  Installed: %s\n", flash_info.summary);
 
             summarize_rom_buffer(driver_buffer, romSize, &file_info);
-            printf("  Update to: ");
-            printf("%s\n", file_info.summary);
+            printf("  Update to: %s\n", file_info.summary);
+
+            if (romSize > romRegion) {
+              printf("Error: the ROM image (%luKB) is larger than the %luKB ROM region.\n",
+                     (unsigned long)(romSize / 1024),
+                     (unsigned long)(romRegion / 1024));
+              board_errors = 1;
+              continue;
+            }
           }
 
           // Ask the user if they wish to update this board
           if ((config->writeFlash || config->eraseFlash) && !promptUser(config)) continue;
-          ULONG bankSize = 65536; // hardcode supported image size for now
           if (config->eraseFlash) {
             printf("Erasing whole flash.\n");
             if (!flash_erase_chip()) {
@@ -426,9 +423,12 @@ int main(int argc, char *argv[])
           if (config->writeFlash && config->scsi_rom_filename) {
             if (config->eraseFlash == false) {
               if (sectorSize > 0) {
-                printf("Erasing flash bank.\n");
-                if (!flash_erase_bank(0, sectorSize, bankSize)) {
-                  fprintf(stderr, "ERROR: Flash bank erase/verify failed!\n");
+                // Erase the whole ROM region so no TOC of an older,
+                // larger image survives behind a smaller one.
+                printf("Erasing %luKB ROM region.\n",
+                       (unsigned long)(romRegion / 1024));
+                if (!flash_erase_bank(0, sectorSize, romRegion)) {
+                  fprintf(stderr, "ERROR: ROM region erase/verify failed!\n");
                   rc = 5;
                   goto exit;
                 }
@@ -442,13 +442,17 @@ int main(int argc, char *argv[])
               }
             }
             printf("Writing %s ROM image to flash memory.\n", board_name);
-            writeBufToFlash(&board, driver_buffer, board.flashbase, romSize);
+            if (!writeBufToFlash(&board, driver_buffer, board.flashbase, romSize)) {
+              fprintf(stderr, "ERROR: Flash write/verify failed!\n");
+              rc = 5;
+              goto exit;
+            }
             printf("\n");
           }
 
 	  if (config->readFlash && config->scsi_rom_filename && flashSize) {
-            printf("Writing %s flash memory to file.\n", board_name);
-            if (writeFlashToFile(config->scsi_rom_filename,flashSize) == false) {
+            printf("Writing %s ROM region to file.\n", board_name);
+            if (writeFlashToFile(config->scsi_rom_filename, romRegion) == false) {
               rc = 5;
               goto exit;
             }
@@ -560,7 +564,10 @@ BOOL readFileToBuf(char *filename, void *buffer)
     fh = Open(filename,MODE_OLDFILE);
 
     if (fh) {
-      Read(fh,buffer,romSize);
+      if (Read(fh, buffer, romSize) != (LONG)romSize) {
+        printf("Error reading %s\n", filename);
+        ret = false;
+      }
       Close(fh);
     } else {
       printf("Error opening %s\n",filename);
@@ -589,16 +596,17 @@ BOOL writeFlashToFile(char *filename, ULONG romSize)
   char * buffer;
 
   if (romSize == 0) return false;
-  fprintf (stdout, "Flash size: %d KB\n", (unsigned int)(romSize / 1024));
+  fprintf (stdout, "ROM region size: %d KB\n", (unsigned int)(romSize / 1024));
   buffer = AllocMem(romSize, 0);
 
   BPTR fh;
 
   if (buffer) {
     fprintf(stdout, "Reading Flash...\n");
-    int i;
-    for (i=0; i<romSize; i++) {
-      buffer[i] = flash_readByte(i);
+    if (!flash_readBuf(0, (UBYTE *)buffer, romSize)) {
+      printf("Error reading flash\n");
+      FreeMem(buffer, romSize);
+      return false;
     }
     fprintf(stdout, "Writing File %s...\n", filename);
     fh = Open(filename,MODE_NEWFILE);
@@ -649,18 +657,48 @@ static void emit_write_progress(flashWriteProgressFn progressFn, void *progressC
   }
 }
 
+#define FLASH_WRITE_CHUNK 256 /* one SPI page */
+
+static void console_progress(ULONG done, ULONG total, int *lastProgress)
+{
+  int progress = (int)((done * 100UL) / total);
+
+  if (*lastProgress != progress) {
+    fprintf(stdout, "\b\b\b\b%3d%%", progress);
+    fflush(stdout);
+    *lastProgress = progress;
+  }
+}
+
+static bool chunk_is_erased(const UBYTE *data, ULONG len)
+{
+  while (len--)
+    if (*data++ != 0xFF)
+      return false;
+  return true;
+}
+
+/*
+ * Program the image in page-sized chunks, then read it back. The ROM
+ * region was erased beforehand, so chunks that are all 0xFF (most of a
+ * large image) are skipped.
+ */
 BOOL writeBufToFlashWithProgress(struct scsiBoard *board, UBYTE *source,
                                  volatile UBYTE *dest, ULONG size,
                                  flashWriteProgressFn progressFn,
                                  void *progressCtx)
 {
-  UBYTE destVal   = 0;
+  UBYTE readBack[FLASH_WRITE_CHUNK];
   bool showConsole = (progressFn == NULL) && !flash_status_sink_active();
   int lastWriteProgress = -1;
   int lastVerifyProgress = -1;
+  ULONG i, chunk;
 
   (void)board;
   (void)dest;
+
+  if (size == 0)
+    return false;
 
   if (showConsole) {
     fprintf(stdout,"Writing:     ");
@@ -669,24 +707,22 @@ BOOL writeBufToFlashWithProgress(struct scsiBoard *board, UBYTE *source,
     flash_printf("Writing flash...\n");
   }
 
-  for (ULONG i = 0; i < size; i++) {
-    if (showConsole) {
-      int progress = (size > 1) ? (int)((i * 100UL) / (size - 1)) : 100;
+  for (i = 0; i < size; i += chunk) {
+    chunk = (size - i < FLASH_WRITE_CHUNK) ? size - i : FLASH_WRITE_CHUNK;
 
-      if (lastWriteProgress != progress) {
-        fprintf(stdout,"\b\b\b\b%3d%%",progress);
-        fflush(stdout);
-        lastWriteProgress = progress;
-      }
+    if (!chunk_is_erased(source + i, chunk) &&
+        !flash_writeBuf(i, source + i, chunk)) {
+      if (showConsole)
+        fprintf(stdout, "\n");
+      flash_printf("Write failed at offset %06lx\n", (unsigned long)i);
+      return false;
     }
 
-    flash_writeByte(i, source[i]);
-
-    if (!showConsole) {
+    if (showConsole)
+      console_progress(i + chunk, size, &lastWriteProgress);
+    else
       emit_write_progress(progressFn, progressCtx, FLASH_WRITE_PHASE_PROGRAM,
-                          i + 1, size, &lastWriteProgress);
-    }
-
+                          i + chunk, size, &lastWriteProgress);
   }
 
   if (showConsole) {
@@ -698,28 +734,31 @@ BOOL writeBufToFlashWithProgress(struct scsiBoard *board, UBYTE *source,
     flash_printf("Verifying flash...\n");
   }
 
-  for (ULONG i = 0; i < size; i++) {
-    if (showConsole) {
-      int progress = (size > 1) ? (int)((i * 100UL) / (size - 1)) : 100;
+  for (i = 0; i < size; i += chunk) {
+    chunk = (size - i < FLASH_WRITE_CHUNK) ? size - i : FLASH_WRITE_CHUNK;
 
-      if (lastVerifyProgress != progress) {
-        fprintf(stdout,"\b\b\b\b%3d%%",progress);
-        fflush(stdout);
-        lastVerifyProgress = progress;
+    if (!flash_readBuf(i, readBack, chunk)) {
+      if (showConsole)
+        fprintf(stdout, "\n");
+      flash_printf("Read failed at offset %06lx\n", (unsigned long)i);
+      return false;
+    }
+
+    for (ULONG j = 0; j < chunk; j++) {
+      if (source[i + j] != readBack[j]) {
+        if (showConsole)
+          fprintf(stdout, "\n");
+        flash_printf("Verification failed at offset %06lx - Expected %02X but read %02X\n",
+                     (unsigned long)(i + j), source[i + j], readBack[j]);
+        return false;
       }
     }
 
-    destVal = flash_readByte(i);
-    if (source[i] != destVal) {
-          flash_printf("Verification failed at offset %06lx - Expected %02X but read %02X\n",
-                              (unsigned long)i, source[i], destVal);
-          return false;
-    }
-
-    if (!showConsole) {
+    if (showConsole)
+      console_progress(i + chunk, size, &lastVerifyProgress);
+    else
       emit_write_progress(progressFn, progressCtx, FLASH_WRITE_PHASE_VERIFY,
-                          i + 1, size, &lastVerifyProgress);
-    }
+                          i + chunk, size, &lastVerifyProgress);
   }
 
   if (showConsole) {
@@ -747,38 +786,15 @@ BOOL writeBufToFlash(struct scsiBoard *board, UBYTE *source, volatile UBYTE *des
 static BOOL probeFlash(ULONG romSize)
 {
   BOOL ret = true;
-  const ULONG BANK_SIZE = 0x10000; // 64KB
   const ULONG SEARCH_SIZE = 4096;
+  ULONG imageSize;
 
   if (romSize == 0) return false;
 
-  // Check for 64KB image first
-  char magic_buf[8];
-  for (int i = 0; i < 8; i++) {
-    magic_buf[i] = flash_readByte(BANK_SIZE - 8 + i);
-  }
-
-  ULONG magic1, magic2;
-  memcpy(&magic1, magic_buf, 4);
-  memcpy(&magic2, magic_buf + 4, 4);
-
-  if (magic1 == A4091_ROM_MAGIC1 && magic2 == A4091_ROM_MAGIC2) {
-    printf("Found 64KB supported ROM image.\n");
-  } else {
-    // Check for 32KB image
-    for (int i = 0; i < 8; i++) {
-      magic_buf[i] = flash_readByte((BANK_SIZE / 2) - 8 + i);
-    }
-
-    memcpy(&magic1, magic_buf, 4);
-    memcpy(&magic2, magic_buf + 4, 4);
-
-    if (magic1 == A4091_ROM_MAGIC1 && magic2 == A4091_ROM_MAGIC2) {
-      printf("Found 32KB supported ROM image.\n");
-    } else {
-      printf("Not a standard image.\n");
-    }
-  }
+  if (detect_rom_size_in_flash(romSize, &imageSize))
+    printf("Found %luKB supported ROM image.\n", (unsigned long)(imageSize / 1024));
+  else
+    printf("Not a standard image.\n");
 
   ULONG search_size = (romSize < SEARCH_SIZE) ? romSize : SEARCH_SIZE;
   char *buffer = AllocMem(search_size, 0);

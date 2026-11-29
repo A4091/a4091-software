@@ -112,26 +112,32 @@ static BOOL detect_version_in_buffer(UBYTE *buffer, ULONG size,
   return FALSE;
 }
 
-static BOOL detect_rom_size_from_buffer(UBYTE *buffer, ULONG size, ULONG *image_size)
+/*
+ * The ROM TOC ends in an eight byte signature at the end of the image.
+ * The A4091 takes 32kB or 64kB EPROMs; the A4092 and A4770 map a 384kB ROM
+ * region out of their flash. Check the smallest size first, in the same
+ * order as the boot code, so we report the image the board will use.
+ */
+static const ULONG rom_image_sizes[] = { 0x8000, 0x10000, ROM_REGION_SIZE };
+#define NUM_ROM_IMAGE_SIZES (sizeof(rom_image_sizes) / sizeof(rom_image_sizes[0]))
+
+static BOOL is_rom_signature(const UBYTE *sig)
 {
   ULONG magic1, magic2;
 
-  if (size >= 0x10000) {
-    memcpy(&magic1, buffer + 0x10000 - 8, 4);
-    memcpy(&magic2, buffer + 0x10000 - 4, 4);
-    if (magic1 == A4091_ROM_MAGIC1 && magic2 == A4091_ROM_MAGIC2) {
-      if (image_size)
-        *image_size = 0x10000;
-      return TRUE;
-    }
-  }
+  memcpy(&magic1, sig, 4);
+  memcpy(&magic2, sig + 4, 4);
+  return magic1 == A4091_ROM_MAGIC1 && magic2 == A4091_ROM_MAGIC2;
+}
 
-  if (size >= 0x8000) {
-    memcpy(&magic1, buffer + 0x8000 - 8, 4);
-    memcpy(&magic2, buffer + 0x8000 - 4, 4);
-    if (magic1 == A4091_ROM_MAGIC1 && magic2 == A4091_ROM_MAGIC2) {
+static BOOL detect_rom_size_from_buffer(UBYTE *buffer, ULONG size, ULONG *image_size)
+{
+  for (ULONG i = 0; i < NUM_ROM_IMAGE_SIZES; i++) {
+    ULONG end = rom_image_sizes[i];
+
+    if (size >= end && is_rom_signature(buffer + end - 8)) {
       if (image_size)
-        *image_size = 0x8000;
+        *image_size = end;
       return TRUE;
     }
   }
@@ -139,6 +145,31 @@ static BOOL detect_rom_size_from_buffer(UBYTE *buffer, ULONG size, ULONG *image_
   if (image_size)
     *image_size = 0;
   return FALSE;
+}
+
+BOOL detect_rom_size_in_flash(ULONG flashSize, ULONG *image_size)
+{
+  UBYTE sig[8];
+
+  for (ULONG i = 0; i < NUM_ROM_IMAGE_SIZES; i++) {
+    ULONG end = rom_image_sizes[i];
+
+    if (flashSize >= end && flash_readBuf(end - 8, sig, sizeof(sig)) &&
+        is_rom_signature(sig)) {
+      if (image_size)
+        *image_size = end;
+      return TRUE;
+    }
+  }
+
+  if (image_size)
+    *image_size = 0;
+  return FALSE;
+}
+
+ULONG rom_region_size(ULONG flashSize)
+{
+  return (flashSize > ROM_REGION_SIZE) ? ROM_REGION_SIZE : flashSize;
 }
 
 static BOOL buffer_is_erased(UBYTE *buffer, ULONG size)
@@ -151,7 +182,8 @@ static BOOL buffer_is_erased(UBYTE *buffer, ULONG size)
   return TRUE;
 }
 
-void summarize_rom_buffer(UBYTE *buffer, ULONG size, struct romInfo *info)
+static void summarize_rom(UBYTE *buffer, ULONG size, struct romInfo *info,
+                          ULONG flashSize)
 {
   enum boardType version_type = BOARD_NONE;
 
@@ -168,7 +200,11 @@ void summarize_rom_buffer(UBYTE *buffer, ULONG size, struct romInfo *info)
     return;
   }
 
-  info->validImage = detect_rom_size_from_buffer(buffer, size, &info->imageSize);
+  /* Flash: the TOC of a large image lies beyond the inspected buffer. */
+  if (flashSize)
+    info->validImage = detect_rom_size_in_flash(flashSize, &info->imageSize);
+  else
+    info->validImage = detect_rom_size_from_buffer(buffer, size, &info->imageSize);
   if (detect_version_in_buffer(buffer, size, &version_type, info->version,
                                sizeof(info->version))) {
     info->type = version_type;
@@ -183,6 +219,11 @@ void summarize_rom_buffer(UBYTE *buffer, ULONG size, struct romInfo *info)
   } else {
     strcpy(info->summary, "Unrecognized data");
   }
+}
+
+void summarize_rom_buffer(UBYTE *buffer, ULONG size, struct romInfo *info)
+{
+  summarize_rom(buffer, size, info, 0);
 }
 
 BOOL inspect_flash_contents(ULONG flashSize, struct romInfo *info)
@@ -206,7 +247,7 @@ BOOL inspect_flash_contents(ULONG flashSize, struct romInfo *info)
   }
 
   if (flash_readBuf(0, buffer, inspectSize)) {
-    summarize_rom_buffer(buffer, inspectSize, info);
+    summarize_rom(buffer, inspectSize, info, flashSize);
     ok = TRUE;
   } else {
     memset(info, 0, sizeof(*info));
@@ -244,3 +285,4 @@ BOOL read_mfg_data(struct mfg_data *mfg, BOOL *checksum_ok)
     *checksum_ok = (xor == 0);
   return TRUE;
 }
+

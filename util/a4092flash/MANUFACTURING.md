@@ -11,7 +11,8 @@ The 512 KB W25X40 SPI flash is partitioned as follows:
 
 | Address Range         | Size   | Contents            |
 |-----------------------|--------|---------------------|
-| `0x00000` - `0x7CFFF` | 500 KB | Firmware/ROM Image  |
+| `0x00000` - `0x5FFFF` | 384 KB | Firmware/ROM Image  |
+| `0x60000` - `0x7CFFF` | 116 KB | OEM Boot Image      |
 | `0x7D000` - `0x7EFFF` |   8 KB | NVRAM/Settings      |
 | `0x7F000` - `0x7FFFF` |   4 KB | Manufacturing Data  |
 

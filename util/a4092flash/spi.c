@@ -399,6 +399,20 @@ void spi_flash_writeByte(ULONG address, UBYTE data)
 }
 
 /**
+ * spi_flash_writeBuf
+ *
+ * @brief Program a buffer into erased SPI flash, one page at a time
+ * @param address Starting byte address
+ * @param buf Data to write
+ * @param len Number of bytes to write
+ * @return true on success
+ */
+bool spi_flash_writeBuf(ULONG address, const UBYTE *buf, ULONG len)
+{
+    return spi_write_buf_pagewise(spi_base_address, address, buf, len, NULL);
+}
+
+/**
  * spi_flash_erase_sector
  *
  * @brief Erase a flash region using the smallest erase granularity that fits.

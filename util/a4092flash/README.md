@@ -20,8 +20,8 @@ a4092flash [-Y] { -R <file> | -W <file> | -E | -P | -F <nvram_cmd> }
 | Option | Description |
 |--------|-------------|
 | `-Y` | Assume YES to all prompts |
-| `-R <file>` | Read flash contents to file |
-| `-W <file>` | Write file to flash |
+| `-R <file>` | Read the ROM region to file |
+| `-W <file>` | Write a ROM image to flash |
 | `-E` | Erase entire flash |
 | `-P` | Probe flash (show info) |
 | `-B` | Reboot after operation |
@@ -59,6 +59,13 @@ a4092flash -F init;osflags=0f;switchflags=00
 
 ## Flash Operations
 
+The 512KB flash holds the ROM region (`0x00000`-`0x5FFFF`, 384KB), the OEM
+boot image, NVRAM and the manufacturing data. `-W` erases the whole ROM
+region and writes the image to its start; it leaves the rest of the flash
+alone and refuses images larger than the ROM region.
+
+ROM images may be 32KB, 64KB or 384KB.
+
 ### Update Firmware
 
 ```bash
@@ -70,6 +77,9 @@ a4092flash -W a4092.rom
 ```bash
 a4092flash -R backup.rom
 ```
+
+This saves the 384KB ROM region, which `-W` can write back. To dump the
+whole flash, use `mfgtool read 0 512K <file>`.
 
 ### Check Installed Version
 
