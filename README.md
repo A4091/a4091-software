@@ -92,7 +92,10 @@ Use a standard EPROM programmer to write the `.rom` file to the chip.
 
 The A4092 and A4770 keep their ROM in a 512KB SPI flash and are updated in
 the machine with `a4092flash`. Their ROM images are 384KB: the ROM region
-covers the flash below the OEM boot image, NVRAM and manufacturing data.
+covers the flash below the OEM boot image, NVRAM and manufacturing data. The
+floppy carries them ZX0 compressed (`ROMs/a4092_cdfs.rom.zx0`), and
+`a4092flash` unpacks them while loading. It still accepts 32KB and 64KB
+images.
 
 ---
 

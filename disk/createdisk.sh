@@ -148,8 +148,8 @@ if [ ! -r "../${DEVICE_NAME}.device" ]; then
   exit 1
 fi
 
-if [ "$FLASH_DEVICE" -eq 1 ] && [ ! -r "../${DEVICE_NAME}_cdfs.rom" ]; then
-  echo "Missing ../${DEVICE_NAME}_cdfs.rom. Build the selected flash ROM before creating the disk."
+if [ "$FLASH_DEVICE" -eq 1 ] && [ ! -r "../${DEVICE_NAME}_cdfs.rom.zx0" ]; then
+  echo "Missing ../${DEVICE_NAME}_cdfs.rom.zx0. Build the selected flash ROM before creating the disk."
   exit 1
 fi
 
@@ -194,7 +194,7 @@ xdftool $DISK write system-configuration Devs/system-configuration
 # L-Packer cannot pack devices, so the driver goes on the disk as it is.
 xdftool $DISK write ../${DEVICE_NAME}.device Devs/${DEVICE_NAME}.device
 if [ "$FLASH_DEVICE" -eq 1 ]; then
-  ROM_NAME=${DEVICE_NAME}_cdfs.rom
+  ROM_NAME=${DEVICE_NAME}_cdfs.rom.zx0
   xdftool $DISK write ../${ROM_NAME} ROMs/${ROM_NAME}
   write_update_script "$ROM_NAME"
   xdftool $DISK write "$UPDATE_SCRIPT_TMP" Tools/update
@@ -223,7 +223,7 @@ echo "Created $DISK"
 make_variant() {
   local dev=$1 name=$2 label=$3
   [ -r ../${dev}.device ] || return 0
-  if is_flash_device "$dev" && [ ! -r ../${dev}_cdfs.rom ]; then
+  if is_flash_device "$dev" && [ ! -r ../${dev}_cdfs.rom.zx0 ]; then
     return 0
   fi
   local VDISK=${DISK/scsi/$name}
@@ -245,11 +245,11 @@ make_variant() {
   delete_if_present "$VDISK" Tools/a4091d
   write_packed "$VDISK" "../${dev}.a4091d" Tools/a4091d
 
-  delete_if_present "$VDISK" "ROMs/a4092_cdfs.rom"
-  delete_if_present "$VDISK" "ROMs/a4770_cdfs.rom"
+  delete_if_present "$VDISK" "ROMs/a4092_cdfs.rom.zx0"
+  delete_if_present "$VDISK" "ROMs/a4770_cdfs.rom.zx0"
 
   if is_flash_device "$dev"; then
-    local rom_name=${dev}_cdfs.rom
+    local rom_name=${dev}_cdfs.rom.zx0
     xdftool $VDISK write ../${rom_name} ROMs/${rom_name}
     delete_if_present "$VDISK" "Tools/update"
     write_update_script "$rom_name"
