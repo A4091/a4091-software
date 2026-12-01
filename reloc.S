@@ -50,6 +50,7 @@ _relocate
 
 .decompress
         movem.l d1-d7/a0-a6,-(sp)
+        moveq   #0,d4           ; NULL = Failure
 
         bsr RomFetch32 ; Read uncompressed size
         ; d0 = original length
@@ -58,6 +59,7 @@ _relocate
         move.l  4,a6 ; execbase
         jsr     _LVOAllocMem(a6)
         move.l  d0,d2
+        beq     .decompress_done
         ; d2 / d3 = Original Ptr/Size
 
         bsr RomFetch32 ; Read compressed size
@@ -69,7 +71,8 @@ _relocate
         and.b   #-4,d0 ; align
         moveq   #MEMF_PUBLIC,d1
         jsr     _LVOAllocMem(a6)
-        move.l  d0,d4
+        move.l  d0,d4           ; stays NULL = Failure if this fails
+        beq     .free_uncompressed
         ; d4 / d5 = Compressed Ptr/Size
 
         ; Copy compressed file to ram.
@@ -116,6 +119,7 @@ _relocate
         move.l  d3,d0
         jsr     _LVOFreeMem(a6)
 
+.decompress_done
         move.l  d4,d0
         movem.l (sp)+,d1-d7/a0-a6
         unlk    a4                     ; Deallocate Frame pointer
