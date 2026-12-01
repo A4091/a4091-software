@@ -121,7 +121,7 @@ The A4091 uses an 8-bit wide ROM. On Zorro III systems like the Amiga 3000 and 4
 
 To address this, the ROM code relocates the compressed driver image into main RAM, decompresses it using the built-in ZX0 decompressor, and then performs relocation on code and data pointers. This approach results in a boot process that is both compatible with the hardware and faster due to RAM execution speed.
 
-This relocation and decompression is handled by hand-optimized assembly routines in `rom.S`, `reloc.S`, and the ZX0 decompressor, and is a core component of the early boot logic.
+This relocation and decompression is handled by hand-optimized assembly routines in `rom.S`, `reloc.S`, and the ZX0 decompressor, and is a core component of the early boot logic. Before relocating, `reloc.S` checks the decompressed file against the CRC32 in its `util/zx0wrap` header and refuses a file that fails it: a corrupted driver shows the purple failure screen instead of being started, and a corrupted filesystem is not loaded.
 
 ### Boot Menu
 

@@ -12,8 +12,8 @@
 # 0C CRC32 of the decompressed data (the zlib/gzip CRC)
 # 10 beginning of compressed data
 #
-# reloc.S skips the CRC32, a4092flash checks it. Both only read this
-# version of the header.
+# reloc.S and a4092flash both check the CRC32 and only read this version
+# of the header.
 #
 
 set -e
