@@ -62,7 +62,8 @@ _relocate
 
         bsr RomFetch32 ; Read compressed size
         move.l  d0,d5
-        bsr     RomFetch32 ; Skip the CRC32, tools check it
+        bsr     RomFetch32 ; Read CRC32 of the uncompressed data
+        move.l  d0,d6
         move.l  d5,d0
         addq    #3,d0  ; padding
         and.b   #-4,d0 ; align
@@ -92,6 +93,14 @@ _relocate
         and.b   #-4,d0 ; align
         jsr     _LVOFreeMem(a6)
 
+        ; Don't run a file whose uncompressed data fails its CRC32
+        move.l  d2,a0
+        move.l  d3,d0
+        bsr     Crc32
+        moveq   #0,d4           ; NULL = Failure
+        cmp.l   d6,d0
+        bne.s   .free_uncompressed
+
         move.l  d2,READHANDLE_CURRENT(a4)     ; memory location passed in a0
         move.l  #0,READHANDLE_TYPE(a4)  ; Set access type: 0 = memory, Z3 otherwise
         move.l  d2,READHANDLE_BASE(a4)  ; Set base address
@@ -102,6 +111,7 @@ _relocate
         ; save return value
         move.l  d0,d4
 
+.free_uncompressed
         move.l  d2,a1
         move.l  d3,d0
         jsr     _LVOFreeMem(a6)
@@ -426,6 +436,53 @@ CreateSegList:
 .SegListDone
         move.l  d0,-4(a1)   ; terminate seglist
         rts
+
+; ----------------------------------------------------------------------
+; Crc32
+; The zlib/gzip CRC32 (reflected, polynomial $EDB88320) of a buffer,
+; four bits at a time from a 16-entry table.
+;
+; Inputs:
+;   a0 - data
+;   d0 - length in bytes
+;
+; Output:
+;   d0 - CRC32
+;
+; Trashes:
+;   d1/a0-a1
+; ----------------------------------------------------------------------
+Crc32:
+        move.l  d2,-(sp)
+        move.l  d0,d2
+        lea     Crc32Table(pc),a1
+        moveq   #-1,d0
+        bra.s   .next
+.byte
+        move.b  (a0)+,d1
+        eor.b   d1,d0
+        moveq   #$f,d1          ; low nibble
+        and.l   d0,d1
+        lsr.l   #4,d0
+        move.l  (a1,d1.w*4),d1
+        eor.l   d1,d0
+        moveq   #$f,d1          ; high nibble
+        and.l   d0,d1
+        lsr.l   #4,d0
+        move.l  (a1,d1.w*4),d1
+        eor.l   d1,d0
+.next
+        subq.l  #1,d2
+        bcc.s   .byte
+        not.l   d0
+        move.l  (sp)+,d2
+        rts
+
+Crc32Table:
+        dc.l    $00000000,$1db71064,$3b6e20c8,$26d930ac
+        dc.l    $76dc4190,$6b6b51f4,$4db26158,$5005713c
+        dc.l    $edb88320,$f00f9344,$d6d6a3e8,$cb61b38c
+        dc.l    $9b64c2b0,$86d3d2d4,$a00ae278,$bdbdf21c
 
 ; ----------------------------------------------------------------------
 ; RomFetch32, RomFetch16, RomFetch32At
