@@ -252,8 +252,8 @@ ODFS_ROM_TARGET=rom
 ODFS_ROM_BUILD_DIR=build/amiga-rom
 endif
 
-ifeq ($(USE_COVERAGE),1)
-# Coverage instrumentation is too large for the 64 KiB board ROM.
+ifeq ($(USE_COVERAGE):$(ROM_SIZE),1:65536)
+# Keep coverage builds disk-loadable on targets without the larger flash ROM.
 ROMS:=
 else ifeq ($(HAVE_ROM),y)
 ROMS:=$(ROM) $(ROM_CD)
