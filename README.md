@@ -234,7 +234,14 @@ Build the GCC `-pg`-instrumented driver and matching debug utility by setting
 make USE_PROFILING=1
 ```
 
-Use `DEVICE=A4092` as usual when building the A4092 variant.
+To build the A4092 profiling ROMs and matching `a4091d`, run:
+
+```bash
+make DEVICE=A4092 USE_PROFILING=1
+```
+
+`a4092.rom` contains the profiled driver. `a4092_cdfs.rom` also includes
+the CD filesystem. Keep the matching `a4092.device` for symbol lookup.
 
 The driver keeps call-graph arcs in public memory without doing file I/O.
 Dump them from the Amiga with the matching profiling build of `a4091d`:
@@ -268,10 +275,14 @@ object directory:
 make USE_COVERAGE=1 OBJDIR=objs-A4091-coverage a4091.device a4091d
 ```
 
-Use `DEVICE=A4092` and a separate object directory for an A4092 build.
-Coverage drivers are intended to be loaded from disk: the instrumentation is
-too large for the 64 KiB board ROM, so coverage builds skip ROM images in the
-default `all` target.
+The A4091 coverage driver loads from disk because its 64 KiB ROM is too
+small. The A4092 and A4770 have 384 KiB of flash available for ROM images.
+Their default build includes both ROM variants even with coverage enabled.
+For example, build A4092 ROMs with both call-graph profiling and coverage:
+
+```bash
+make DEVICE=A4092 USE_PROFILING=1 USE_COVERAGE=1
+```
 
 The driver keeps GCC's counters in memory. `a4091d` asks it to serialize a
 snapshot into driver-owned public memory, then writes one `.gcda` file per
