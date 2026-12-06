@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <exec/resident.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 
@@ -56,22 +57,37 @@ static void hexdump(unsigned char *data, size_t size)
 	}
 }
 
-int main(int argc, char *argv[])
+int main(void)
 {
 	int i=0;
 	uint32_t ret;
 	uint32_t *seg;
+	int status = 0;
 
 	printf("Calling relocate()\n");
 	ret=relocate(0, device);
-	printf("... relocate returned %x\n", ret);
+	printf("... relocate returned %lx\n", ret);
 
 	seg=(uint32_t *)ret;
+	if (!seg)
+		return 20;
 
 	do {
 		uint32_t len=*(seg-1);
 		uint32_t *hunk=(seg+1);
-		printf("Hunk %d: %p  %08d\n", i, hunk,(len-2)<<2);
+		if (i == 0) {
+			/* rom.S looks for the Resident after a four-byte entry stub. */
+			const struct Resident *resident = (const void *)(hunk + 1);
+			uint32_t bytes = (len - 2) * sizeof(*hunk);
+			if (bytes < sizeof(*hunk) + sizeof(*resident) ||
+			    *hunk != 0x70ff4e75 || resident->rt_MatchWord != RTC_MATCHWORD ||
+			    resident->rt_MatchTag != resident ||
+			    (uintptr_t)resident->rt_Init - (uintptr_t)hunk >= bytes) {
+				puts("Invalid boot entry in relocated driver");
+				status = 20;
+			}
+		}
+		printf("Hunk %d: %p  %08lu\n", i, hunk,(len-2)<<2);
 		hexdump((unsigned char *)hunk,(len-2)<<2);
 		unsigned char *fptr=(unsigned char *)(seg-1);
 		seg = BADDR(*seg);
@@ -79,5 +95,5 @@ int main(int argc, char *argv[])
 		i++;
 	} while (seg);
 
-	return 0;
+	return status;
 }

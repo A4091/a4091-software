@@ -55,32 +55,16 @@ struct MsgPort *myPort __attribute__((aligned(4)));
 static BPTR saved_seg_list;
 
 /*
- * -----------------------------------------------------------
- * A library or device with a romtag should start with moveq #-1,d0
- * (to safely return an error if a user tries to execute the file),
- * followed by a Resident structure.
- * ------------------------------------------------------------
+ * rom.S reads the Resident at code offset four. Keep
+ * the executable return stub and the tag together, outside C code that
+ * profiling or coverage can instrument. device.ld places them first.
  */
-int __attribute__((no_reorder)) _start(void);
-int __attribute__((no_reorder)) _start(void)
-{
-    return (-1);
-}
-
-/*
- * -----------------------------------------------------------
- * A romtag structure. After the driver is brought in from disk, the
- * disk image will be scanned for this structure to discover magic
- * constants about it (such as where to start running from...).
- *
- * endcode is a marker that shows the end of your code. Make sure it
- * does not span hunks, and is not before the rom tag! It is ok to
- * put it right after the rom tag -- that way you it's always safe.
- * Make sure the program has only a single code hunk if you put it
- * at the end of your code.
- * ------------------------------------------------------------
- */
-asm("romtag:                                \n"
+asm("       .section .text.device_entry,\"ax\"  \n"
+    "       .globl  __start                 \n"
+    "__start:                               \n"
+    "       moveq   #-1,d0                  \n"
+    "       rts                             \n"
+    "romtag:                                \n"
     "       dc.w    "XSTR(RTC_MATCHWORD)"   \n"
     "       dc.l    romtag                  \n"
     "       dc.l    endcode                 \n"
@@ -91,7 +75,8 @@ asm("romtag:                                \n"
     "       dc.l    _device_name            \n"
     "       dc.l    _device_id_string       \n"
     "       dc.l    _init                   \n"
-    "endcode:                               \n");
+    "endcode:                               \n"
+    "       .text                           \n");
 
 static const char device_name[]      = DEVICE_NAME;
 char real_device_name[17];

@@ -15,6 +15,7 @@ SECTIONS
   .text :
   {
     __stext = .;
+    *(.text.device_entry)
     *(.text)
     *(.text.main)
     *(.text*)
