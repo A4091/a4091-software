@@ -135,8 +135,10 @@ function symbolsForBuild(driver, objects, sourceRoot, prefix) {
             path.join(objects, relative) : relocated >= 0 ?
                 path.join(objects, original.slice(relocated + marker.length)) :
                 path.resolve(sourceRoot, original);
-        const nm = run(prefix + 'nm', [object]);
-        for (const symbol of nm.matchAll(/^([\da-f]+) t (\S+)$/gm))
+        // nm prints all local code labels as "t", including the resident
+        // in .text.device_entry. Only .text uses this map address.
+        const table = run(prefix + 'objdump', ['-t', object]);
+        for (const symbol of table.matchAll(/^([\da-f]+) l\s+\.text\s+[^\n]*?\s(\S+)$/gm))
             symbols += (parseInt(match[1], 16) + parseInt(symbol[1], 16))
                 .toString(16) + ' t ' + symbol[2] + '\n';
     }
