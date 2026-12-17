@@ -2266,7 +2266,6 @@ got_dstat:
             access_timeout("SIOP timeout", 30, tick_start)) {
             uint8_t istat = get_ncr_istat();
             dstat = get_ncrreg8(REG_DSTAT);
-            dstat = get_ncrreg8(REG_DSTAT);
             if (dstat & REG_DSTAT_BF)
                 printf("Bus fault ");
             if (dstat & REG_DSTAT_ABRT)
