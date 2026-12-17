@@ -1,0 +1,68 @@
+name: CodeChecker
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Store the results of one commit at a time
+concurrency: codechecker
+
+env:
+  # Must not be newer than the server
+  CODECHECKER_VERSION: 6.28.2
+  CODECHECKER_URL: https://codechecker.amiga.technology:443
+
+jobs:
+  codechecker:
+    runs-on: ubuntu-latest
+    container: stefanreinauer/amiga-gcc:gcc-v16.2
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: true
+        fetch-depth: 0
+
+    - name: Mark git directory as safe
+      run: git config --global --add safe.directory '*'
+
+    - name: Install CodeChecker
+      run: |
+        apt-get update
+        apt-get install -y cmake clang clang-tidy python3-venv
+        python3 -m venv /opt/codechecker
+        /opt/codechecker/bin/pip install "codechecker==$CODECHECKER_VERSION"
+        echo /opt/codechecker/bin >> "$GITHUB_PATH"
+
+    # Some sources include files which are generated during the build
+    - name: Build
+      run: make
+
+    # CodeChecker searches the headers of the cross compiler after those of the
+    # host, so keep clang from using the latter.
+    - name: Analyze
+      run: |
+        echo "-nostdlibinc" > clangsa.args
+        echo "--extra-arg=-nostdlibinc" > clang-tidy.args
+        make -nB | python3 .github/codechecker/compile_commands.py \
+          .github/codechecker/clang-amiga.h > compile_commands.json
+        CodeChecker analyze compile_commands.json -o reports -j "$(nproc)" \
+          --analyzers clangsa clang-tidy \
+          --saargs clangsa.args --tidyargs clang-tidy.args \
+          -d clang-diagnostic-reserved-macro-identifier \
+          -d clang-diagnostic-reserved-identifier
+
+    - name: Store results
+      env:
+        CC_USERNAME: ${{ secrets.CODECHECKER_USERNAME }}
+        CC_PASSWORD: ${{ secrets.CODECHECKER_TOKEN }}
+      run: |
+        CodeChecker cmd login "$CC_USERNAME" --url "$CODECHECKER_URL"
+        CodeChecker store reports -n a4091-main --tag "$GITHUB_SHA" \
+          --trim-path-prefix "$PWD" --url "$CODECHECKER_URL/a4091-software"
