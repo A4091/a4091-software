@@ -4493,8 +4493,9 @@ test_bus_access(uint extended)
      *    11111111 = Mask to compare
      *    00000000 = Data to be compared
      */
-    rc = execute_script((uint32_t *) a4091_rom_base, 0x10, 1);
-    if (rc != 0) {
+    rc2 = execute_script((uint32_t *) a4091_rom_base, 0x10, 1);
+    if (rc2 != 0) {
+        rc++;
         printf("SCRIPTS fetch from controller ROM %08x failed\n", a4091_rom_base);
     }
 
