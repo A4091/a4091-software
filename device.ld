@@ -45,6 +45,8 @@ SECTIONS
     *(.end_of_dlists)
     *(.data.__EH_FRAME_OBJECT__*)
     *(.gnu.linkonce.d.*)
+    /* Keep the coverage pointer table in a loadable hunk before debug info. */
+    *(.gcov_info)
     __edata = .;
   }
   ___data_size = SIZEOF(.data);
