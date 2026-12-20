@@ -86,6 +86,14 @@ ifneq (,$(filter $(DEVNAME),a4092 a4770))
 SRCS    += util/a4092flash/flash.c util/a4092flash/nvram_flash.c util/a4092flash/spi.c mfg.c
 endif
 SRCS    += romfile.c battmem.c
+ifeq ($(USE_PROFILING),1)
+SRCS    += profiling.c
+endif
+ifeq ($(USE_COVERAGE),1)
+SRCS    += coverage.c
+PREFIXASMSRCS := coverage_prefix.S
+POSTFIXASMSRCS := coverage_postfix.S
+endif
 ASMSRCS := reloc.S
 SRCSU   := ncr7xx.c
 SRCSD   := a4091d.c
@@ -93,6 +101,9 @@ OBJS    := $(SRCS:%.c=$(OBJDIR)/%.o)
 OBJSD   := $(SRCSD:%.c=$(OBJDIR)/%.o)
 OBJSU   := $(SRCSU:%.c=$(OBJDIR)/%.o)
 ASMOBJS := $(ASMSRCS:%.S=$(OBJDIR)/%.o)
+PREFIXASMOBJS := $(PREFIXASMSRCS:%.S=$(OBJDIR)/%.o)
+POSTFIXASMOBJS := $(POSTFIXASMSRCS:%.S=$(OBJDIR)/%.o)
+COVERAGE_NOTES := $(OBJS:%.o=%.gcno)
 OBJSROM := $(OBJDIR)/rom.o
 BOARD_DEBUGGER := $(DEVNAME).a4091d
 FLASH_DIR := util/a4092flash
@@ -154,8 +165,24 @@ CFLAGS += -DFULL_VERSION="$(FULL_VERSION)"
 CFLAGS_TOOLS := -Wall -Wextra -Wno-pointer-sign -fomit-frame-pointer -Os -mcpu=68060
 CFLAGS_TOOLS += -DAMIGA_DATE=\"$(ADATE)\"
 
+ifeq ($(USE_PROFILING),1)
+CFLAGS := $(filter-out -fomit-frame-pointer,$(CFLAGS))
+CFLAGS += -DUSE_PROFILING -pg -fno-omit-frame-pointer
+CFLAGS_TOOLS += -DUSE_PROFILING
+STRIP_DRIVER := true
+else
+STRIP_DRIVER := $(STRIP)
+endif
+
+ifeq ($(USE_COVERAGE),1)
+CFLAGS += -DUSE_COVERAGE -fprofile-arcs -ftest-coverage
+CFLAGS += -fprofile-info-section=.gcov_info
+CFLAGS_TOOLS += -DUSE_COVERAGE
+COVERAGE_LIBS := -lgcov
+endif
+
 LDFLAGS_COMMON = -Wl,-Map=$(OBJDIR)/$(@F).map -Wa,-a > $(OBJDIR)/$(@F).lst
-LDFLAGS        = -nostartfiles -nostdlib -Tdevice.ld -ldebug -lgcc -lc -lamiga -ramiga-dev $(LDFLAGS_COMMON)
+LDFLAGS        = -nostartfiles -nostdlib -Tdevice.ld -ldebug $(COVERAGE_LIBS) -lgcc -lc -lamiga -ramiga-dev $(LDFLAGS_COMMON)
 LDFLAGS_TOOLS  = -mcrt=clib2 -lgcc -lc -lamiga $(LDFLAGS_COMMON)
 
 #CFLAGS  += -g
@@ -225,7 +252,10 @@ ODFS_ROM_TARGET=rom
 ODFS_ROM_BUILD_DIR=build/amiga-rom
 endif
 
-ifeq ($(HAVE_ROM),y)
+ifeq ($(USE_COVERAGE):$(ROM_SIZE),1:65536)
+# Keep coverage builds disk-loadable on targets without the larger flash ROM.
+ROMS:=
+else ifeq ($(HAVE_ROM),y)
 ROMS:=$(ROM) $(ROM_CD)
 else
 # Build relocatable kickstart module if we don't have to build a ROM image
@@ -247,7 +277,9 @@ $(OBJDIR)/siop.o: $(OBJDIR)/siop_script.out
 $(OBJDIR)/siop2.o: $(OBJDIR)/siop2_script.out
 $(OBJDIR)/siop.o $(OBJDIR)/siop2.o: CFLAGS += -I$(OBJDIR)
 $(OBJDIR)/a4091d.o: CFLAGS_TOOLS += -D_KERNEL -DPORT_AMIGA $(TARGETCFLAGS) -Wno-format
+$(OBJDIR)/a4091d.o: CFLAGS_TOOLS += $(filter -DENABLE_QUICKINTS,$(CFLAGS))
 $(OBJDIR)/ncr7xx.o: CFLAGS_TOOLS += -Wno-format
+$(OBJDIR)/profiling.o $(OBJDIR)/coverage.o: CFLAGS := $(filter-out -pg -fprofile-arcs -ftest-coverage -fprofile-info-section=.gcov_info,$(CFLAGS))
 
 DEPFLAGS = -MMD -MP -MF $(@:.o=.d) -MT $@
 $(OBJS): $(OBJDIR)/%.o: %.c Makefile $(BUILD_CONFIG) | $(OBJDIR)
@@ -261,10 +293,10 @@ $(OBJSU) $(OBJSD) $(OBJDIR)/reloctest.o: $(OBJDIR)/%.o: %.c Makefile $(BUILD_CON
 
 -include $(OBJS:.o=.d) $(OBJSU:.o=.d) $(OBJSD:.o=.d) $(OBJDIR)/reloctest.d
 
-$(PROG): $(OBJS) $(ASMOBJS) device.ld
+$(PROG): $(PREFIXASMOBJS) $(OBJS) $(ASMOBJS) $(POSTFIXASMOBJS) device.ld
 	@echo "Building $@ v$(DEVICE_VERSION).$(DEVICE_REVISION) (v$(FULL_VERSION))"
-	$(QUIET)$(CC) $(CFLAGS) $(OBJS) $(ASMOBJS) $(LDFLAGS) -o $@
-	$(QUIET)$(STRIP) $@
+	$(QUIET)$(CC) $(CFLAGS) $(PREFIXASMOBJS) $(OBJS) $(ASMOBJS) $(POSTFIXASMOBJS) $(LDFLAGS) -o $@
+	$(QUIET)$(STRIP_DRIVER) $@
 	@LEN="`wc -c < $@| sed 's/^ *//'`"; printf "${yellow}$(PROG) is $${LEN} bytes${end}\n"
 
 $(OBJDIR)/$(PROGU): $(OBJSU)
@@ -389,6 +421,7 @@ flash-tools:
 clean:
 	@echo Cleaning.
 	$(QUIET)rm -f $(OBJS) $(OBJSU) $(OBJSD) $(OBJS:.o=.d) $(OBJSU:.o=.d) $(OBJSD:.o=.d) $(ASMOBJS) $(OBJSROM) $(OBJDIR)/*.map $(OBJDIR)/*.lst $(SIOP_SCRIPT) $(SC_ASM)
+	$(QUIET)rm -f $(PREFIXASMOBJS) $(POSTFIXASMOBJS) $(COVERAGE_NOTES)
 	$(QUIET)rm -f $(PROG).zx0 $(CDFS).zx0
 	$(QUIET)rm -f $(OBJDIR)/rom.bin reloctest
 	$(QUIET)$(MAKE) -s -C $(FLASH_DIR) clean
