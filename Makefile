@@ -155,6 +155,7 @@ CFLAGS += -DFULL_VERSION="$(FULL_VERSION)"
 
 CFLAGS_TOOLS := -Wall -Wextra -Wno-pointer-sign -fomit-frame-pointer -Os -mcpu=68060
 CFLAGS_TOOLS += -DAMIGA_DATE=\"$(ADATE)\"
+CFLAGS_TOOLS += -DA4770_SCLK_MHZ=$(A4770_SCLK_MHZ)
 
 LDFLAGS_COMMON = -Wl,-Map=$(OBJDIR)/$(@F).map -Wa,-a > $(OBJDIR)/$(@F).lst
 LDFLAGS        = -nostartfiles -nostdlib -Tdevice.ld -ldebug -lgcc -lc -lamiga -ramiga-dev $(LDFLAGS_COMMON)
