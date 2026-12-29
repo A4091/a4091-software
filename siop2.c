@@ -180,92 +180,146 @@ int siopng_init_wait = SCSI_INIT_WAIT;
 #define SIOPNG_SCNTL3_PERSIST (SIOP_SCNTL3_ULTRA | SIOP_SCNTL3_EWS)
 
 #if defined(PORT_AMIGA) && defined(ARCH_770) && \
-    defined(NCR53C770_SCRIPTS_RAM_INDIRECT)
-#define SIOP770_SCRIPTS_RAM_BYTES      4096
-#define SIOP770_SCRIPTS_RAM_PAGE_SHIFT 5
-#define SIOP770_SCRIPTS_RAM_PAGE_SIZE  (1U << SIOP770_SCRIPTS_RAM_PAGE_SHIFT)
-#define SIOP770_SCRIPTS_RAM_PAGE_COUNT \
-	(SIOP770_SCRIPTS_RAM_BYTES / SIOP770_SCRIPTS_RAM_PAGE_SIZE)
-#define SIOP770_SCRIPTS_RAM_SELECT 0x02
+    !defined(NCR53C770_NO_SCRIPTS_RAM)
+#define SIOP770_SCRIPTS_RAM 1
+#endif
 
-static u_int
-siop770_scripts_ram_pages(uint32_t size)
-{
-	return (size + SIOP770_SCRIPTS_RAM_PAGE_SIZE - 1) >>
-	    SIOP770_SCRIPTS_RAM_PAGE_SHIFT;
-}
+#ifdef SIOP770_SCRIPTS_RAM
+/*
+ * The 53C770 has 4 KB of internal SCRIPTS RAM. No board decodes an address
+ * range for it, so it is loaded the indexed way: with CTEST5 RAM select 01
+ * and RAMEN, the shadowed SCRATCHB selects one of 128 blocks of 32 bytes and
+ * SCRATCHC-J become a window onto that block. The shadowed SCRATCHA holds the
+ * bus address from which on the chip serves SCRIPTS and table indirect
+ * fetches from the RAM instead of the bus.
+ *
+ * That address is sc_scriptspa: a 4 KB aligned block that the driver owns in
+ * full and that holds a copy of the SCRIPTS (see get_scripts_window_addr()).
+ * Nothing else lives behind the RAM, and a fetch that does go to the bus
+ * reads the same instructions.
+ *
+ * Writes go through the board's +0x80 register alias (siop_scratchx,
+ * siop_scratchb2, siop_scratcha2), reads through the real addresses, so that
+ * a 68030 write-allocated cache line can't answer the read-back.
+ */
+#define SIOP770_SCRIPTS_RAM_BYTES  4096
+#define SIOP770_BLOCK_WORDS        8
+#define SIOP770_SCRIPT_WORDS       (sizeof(siopng_scripts) / 4)
+#define SIOP770_SCRIPT_BLOCKS \
+	((SIOP770_SCRIPT_WORDS + SIOP770_BLOCK_WORDS - 1) / SIOP770_BLOCK_WORDS)
+#define SIOP770_CTEST5_RAM_INDEXED 0x02
+
+/* The window must be parked on a free block after the SCRIPTS, see below. */
+typedef char siop770_scripts_fit[(SIOP770_SCRIPT_BLOCKS * 32 <
+    SIOP770_SCRIPTS_RAM_BYTES) ? 1 : -1];
 
 static void
-siop770_enable_scripts_ram(siop_regmap_p rp)
+siop770_select_block(siop_regmap_p rp, u_int block, int shift)
 {
-	rp->siop_ctest5 =
-	    (rp->siop_ctest5 & ~(SIOP_CTEST5_RAM | SIOP_CTEST5_RAMEN)) |
-	    SIOP770_SCRIPTS_RAM_SELECT | SIOP_CTEST5_RAMEN;
+	rp->siop_scratchb2 = block << shift;
 }
 
-static void
-siop770_select_scripts_ram_page(siop_regmap_p rp, u_int page)
+/* The selected block, for reading. */
+static volatile unsigned long *
+siop770_window(siop_regmap_p rp)
 {
-	rp->siop_scratchb2 = page << SIOP770_SCRIPTS_RAM_PAGE_SHIFT;
+	volatile unsigned long *win = &rp->siop_scratchc;
+
+	CacheClearE(__UNVOLATILE(win), 32, CACRF_ClearD);
+	return win;
 }
 
+/*
+ * The data sheet doesn't say whether SCRATCHB takes a block number or a
+ * byte offset into the RAM. Write block 0, then block 1 as a block number:
+ * if that landed on block 0 too, the chip wants byte offsets.
+ * Returns the shift to apply to block numbers, or -1 if there is no RAM.
+ */
 static int
+siop770_probe_block_shift(siop_regmap_p rp)
+{
+	volatile unsigned long *wwin = rp->siop_scratchx;
+
+	siop770_select_block(rp, 0, 0);
+	wwin[0] = 0x5a5a0000;
+	siop770_select_block(rp, 1, 0);
+	wwin[0] = 0xa5a50001;
+	siop770_select_block(rp, 0, 0);
+	switch (siop770_window(rp)[0]) {
+	case 0x5a5a0000:
+		return 0;
+	case 0xa5a50001:
+		return 5;
+	default:
+		return -1;
+	}
+}
+
+/*
+ * Load the SCRIPTS into the internal RAM and point SCRATCHA at them.
+ * Called after every chip reset, which clears CTEST5 and may not keep the
+ * RAM contents. If the RAM doesn't read back what was written, the chip
+ * keeps fetching from sc_scriptspa over the bus.
+ */
+static void
 siop770_load_scripts_ram(struct siop_softc *sc)
 {
-	const uint8_t *scripts = (const uint8_t *)siopng_scripts;
+	const uint32_t *src = siopng_scripts;
 	siop_regmap_p rp = sc->sc_siopp;
-	u_int page_count = siop770_scripts_ram_pages(sizeof(siopng_scripts));
-	u_int page;
+	volatile unsigned long *wwin = rp->siop_scratchx;
+	volatile unsigned long *win;
+	u_int block, word, words;
+	int shift;
 
-	if (page_count >= SIOP770_SCRIPTS_RAM_PAGE_COUNT) {
-		printf("%s: scripts image too large for internal SCRIPTS RAM\n",
-		    device_xname(sc->sc_dev));
-		sc->sc_flags &= ~SIOP_INTERNAL_SCRIPTS;
-		return 0;
+	sc->sc_flags &= ~SIOP_INTERNAL_SCRIPTS;
+	if ((sc->sc_flags & SIOP_SCRIPTS_WINDOW) == 0)
+		return;
+
+	rp->siop_ctest5 =
+	    (rp->siop_ctest5 & ~(SIOP_CTEST5_RAM | SIOP_CTEST5_RAMEN)) |
+	    SIOP770_CTEST5_RAM_INDEXED | SIOP_CTEST5_RAMEN;
+
+	shift = siop770_probe_block_shift(rp);
+	if (shift < 0) {
+		printf(" no SCRIPTS RAM");
+		goto fail;
 	}
 
-	siop770_enable_scripts_ram(rp);
-	for (page = 0; page < SIOP770_SCRIPTS_RAM_PAGE_COUNT; ++page) {
-		u_int byte;
-
-		siop770_select_scripts_ram_page(rp, page);
-		for (byte = 0; byte < SIOP770_SCRIPTS_RAM_PAGE_SIZE; ++byte)
-			rp->siop_scratchx[byte] = 0;
+	for (block = 0; block < SIOP770_SCRIPT_BLOCKS; block++) {
+		words = MIN(SIOP770_BLOCK_WORDS,
+		    SIOP770_SCRIPT_WORDS - block * SIOP770_BLOCK_WORDS);
+		siop770_select_block(rp, block, shift);
+		for (word = 0; word < words; word++)
+			wwin[word] = src[block * SIOP770_BLOCK_WORDS + word];
 	}
 
-	for (page = 0; page < page_count; ++page) {
-		size_t base = page * SIOP770_SCRIPTS_RAM_PAGE_SIZE;
-		u_int byte;
-
-		siop770_select_scripts_ram_page(rp, page);
-		for (byte = 0; byte < SIOP770_SCRIPTS_RAM_PAGE_SIZE; ++byte) {
-			size_t pos = base + byte;
-
-			if (pos >= sizeof(siopng_scripts))
-				break;
-			rp->siop_scratchx[byte] = scripts[pos];
+	/* Verify after all writes, so blocks that alias each other show up. */
+	for (block = 0; block < SIOP770_SCRIPT_BLOCKS; block++) {
+		words = MIN(SIOP770_BLOCK_WORDS,
+		    SIOP770_SCRIPT_WORDS - block * SIOP770_BLOCK_WORDS);
+		siop770_select_block(rp, block, shift);
+		win = siop770_window(rp);
+		for (word = 0; word < words; word++) {
+			if (win[word] != src[block * SIOP770_BLOCK_WORDS + word]) {
+				printf(" SCRIPTS RAM verify failed at %x",
+				    (block * SIOP770_BLOCK_WORDS + word) * 4);
+				goto fail;
+			}
 		}
 	}
 
-	siop770_select_scripts_ram_page(rp, page_count);
+	/*
+	 * Park the window on the first free block: the SCRIPTS write the
+	 * reselecting target's ID to SCRATCHJ0, which now lands in the RAM,
+	 * and the interrupt handler reads it back from siop_scratchj.
+	 */
+	siop770_select_block(rp, SIOP770_SCRIPT_BLOCKS, shift);
 	rp->siop_scratcha2 = sc->sc_scriptspa;
-	sc->sc_scriptspa = rp->siop_scratcha;
 	sc->sc_flags |= SIOP_INTERNAL_SCRIPTS;
-	return 1;
-}
+	return;
 
-static void
-siop770_restore_scripts_ram(struct siop_softc *sc)
-{
-	siop_regmap_p rp = sc->sc_siopp;
-
-	if ((sc->sc_flags & SIOP_INTERNAL_SCRIPTS) == 0)
-		return;
-
-	siop770_enable_scripts_ram(rp);
-	siop770_select_scripts_ram_page(rp,
-	    siop770_scripts_ram_pages(sizeof(siopng_scripts)));
-	rp->siop_scratcha2 = sc->sc_scriptspa;
+fail:
+	rp->siop_ctest5 &= ~(SIOP_CTEST5_RAM | SIOP_CTEST5_RAMEN);
 }
 #endif
 
@@ -912,21 +966,24 @@ siopnginitialize(struct siop_softc *sc)
 	 * Also should verify that dev doesn't span non-contiguous
 	 * physical pages.
 	 */
+	sc->sc_flags &= ~(SIOP_INTERNAL_SCRIPTS | SIOP_SCRIPTS_WINDOW);
+	sc->sc_scriptspa = 0;
+#ifdef SIOP770_SCRIPTS_RAM
+	/* siopngreset() loads these into the internal SCRIPTS RAM */
+	sc->sc_scriptspa = get_scripts_window_addr(siopng_scripts,
+	    sizeof(siopng_scripts), SIOP770_SCRIPTS_RAM_BYTES);
+	if (sc->sc_scriptspa != 0)
+		sc->sc_flags |= SIOP_SCRIPTS_WINDOW;
+#endif
+	if (sc->sc_scriptspa == 0) {
 #if defined(PORT_AMIGA) && defined(SCRIPTS_IN_MAINBOARD_RAM)
-	sc->sc_scriptspa = get_scripts_mainboard_addr(siopng_scripts,
-	                                              sizeof(siopng_scripts),
-	                                              4096);
+		sc->sc_scriptspa = get_scripts_mainboard_addr(siopng_scripts,
+		    sizeof(siopng_scripts), 4096);
 #else
-	sc->sc_scriptspa = get_scripts_dma_addr(siopng_scripts,
-	                                        sizeof(siopng_scripts));
+		sc->sc_scriptspa = get_scripts_dma_addr(siopng_scripts,
+		    sizeof(siopng_scripts));
 #endif
-
-#if defined(PORT_AMIGA) && defined(ARCH_770) && \
-    defined(NCR53C770_SCRIPTS_RAM_INDIRECT)
-	siop770_load_scripts_ram(sc);
-#else
-	sc->sc_flags &= ~SIOP_INTERNAL_SCRIPTS;
-#endif
+	}
 
 	sync_clock_freq = siopng_sync_clock_freq(sc);
 	sc->sc_tcp[0] = 3000 / sync_clock_freq;
@@ -1083,9 +1140,8 @@ siopngreset(struct siop_softc *sc)
 	rp->siop_respid = 1 << sc->sc_channel.chan_id;
 	rp->siop_dwt = 0x00;
 	rp->siop_stime0 = 0x0c;		/* XXXXX check */
-#if defined(PORT_AMIGA) && defined(ARCH_770) && \
-    defined(NCR53C770_SCRIPTS_RAM_INDIRECT)
-	siop770_restore_scripts_ram(sc);
+#ifdef SIOP770_SCRIPTS_RAM
+	siop770_load_scripts_ram(sc);
 #endif
 
 	/* will need to re-negotiate sync xfers */
@@ -1136,10 +1192,11 @@ siopngreset(struct siop_softc *sc)
 	if (!siopng_wide_enabled(sc))
 		sc->sc_channel.chan_ntargets = 8;
 
-	printf("siopng type %s id %d reset V%d\n",
+	printf("siopng type %s id %d reset V%d%s\n",
 	    siopng_chips[rp->siop_macntl>>4],
 	    sc->sc_channel.chan_ntargets,
-	    rp->siop_ctest3 >> 4);
+	    rp->siop_ctest3 >> 4,
+	    (sc->sc_flags & SIOP_INTERNAL_SCRIPTS) ? " SCRIPTS RAM" : "");
 
 	if ((sc->sc_flags & SIOP_ALIVE) == 0) {
 		TAILQ_INIT(&sc->ready_list);

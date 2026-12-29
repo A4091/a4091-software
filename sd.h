@@ -21,6 +21,10 @@ uint32_t get_scripts_dma_addr(const void *scripts, uint32_t size);
 uint32_t get_scripts_mainboard_addr(const void *scripts, uint32_t size,
                                     uint32_t align);
 #endif
+#if defined(ARCH_770)
+uint32_t get_scripts_window_addr(const void *scripts, uint32_t size,
+                                 uint32_t window);
+#endif
 void free_scripts_copy(void);
 
 int sd_readwrite(void *periph, uint64_t blkno, uint blkshift, uint b_flags,

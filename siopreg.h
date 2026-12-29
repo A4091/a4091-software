@@ -238,7 +238,7 @@ typedef struct {
 /*c0*/	volatile unsigned long	siop_pad4[7];   /* shadow 0x40 - 0x5b */
 /*dc*/	volatile unsigned long	siop_scratchb2; /* shadow 0x5c */
 #if defined(ARCH_770)
-/*e0*/	volatile unsigned char	siop_scratchx[32]; /* shadow 0x60 - 0x7f */
+/*e0*/	volatile unsigned long	siop_scratchx[8]; /* shadow 0x60 - 0x7f */
 #else
 /*e0*/	volatile unsigned long	siop_pad5[8];   /* shadow 0x60 - 0x7f */
 #endif

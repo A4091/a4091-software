@@ -188,6 +188,54 @@ get_scripts_mainboard_addr(const void *scripts, uint32_t size, uint32_t align)
 }
 #endif
 
+#if defined(ARCH_770)
+/*
+ * Copy the SCSI scripts to the start of a 4 KB aligned block of DMA memory
+ * that the driver owns in full.
+ *
+ * The 53C770 serves SCRIPTS and table indirect fetches from its internal
+ * SCRIPTS RAM when they fall into the 4 KB window that starts at this
+ * address, so nothing else may live there. Because the block holds the
+ * same instructions, a fetch that still goes to the bus reads the same
+ * code. Returns 0 if no such block could be allocated.
+ */
+uint32_t
+get_scripts_window_addr(const void *scripts, uint32_t size, uint32_t window)
+{
+    uint8_t *block;
+
+    if (size > window)
+        return 0;
+
+#if defined(SCRIPTS_IN_MAINBOARD_RAM)
+    block = alloc_mainboard_ram_aligned(window, window);
+#else
+    /*
+     * Allocate twice the window, then trade it for the aligned half.
+     * Nothing else can allocate in between while we hold Forbid().
+     */
+    Forbid();
+    block = alloc_dma_buffer(2 * window, 0);
+    if (block != NULL) {
+        uintptr_t aligned = ((uintptr_t)block + window - 1) &
+                            ~(uintptr_t)(window - 1);
+        FreeMem(block, 2 * window);
+        block = AllocAbs(window, (APTR)aligned);
+    }
+    Permit();
+#endif
+    if (block == NULL)
+        return 0;
+
+    memcpy(block, scripts, size);
+    memset(block + size, 0, window - size);
+    CacheClearU();
+    asave->as_scripts_copy = block;
+    asave->as_scripts_copy_size = window;
+    return (uint32_t)block;
+}
+#endif
+
 /*
  * Free the scripts copy if one was allocated.
  */
