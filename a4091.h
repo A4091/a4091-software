@@ -81,8 +81,12 @@
 # define HW_OFFSET_SWITCHES      A4000T770_OFFSET_SWITCHES
 # define HW_SCLK_CLOCK_FREQ      40     /* 53C770 SCLK input before doubling */
 # define HW_IS_ZORRO3            0
-/* Experimental 53C770 scripts-placement options. Keep these opt-in. */
-//# define NCR53C770_SCRIPTS_RAM_INDIRECT 1
+/*
+ * 53C770 SCRIPTS placement. The SCRIPTS run from the chip's internal RAM
+ * unless NCR53C770_NO_SCRIPTS_RAM is defined; SCRIPTS_IN_MAINBOARD_RAM puts
+ * the host copy into A3000/A4000 mainboard Fast RAM (experimental).
+ */
+//# define NCR53C770_NO_SCRIPTS_RAM 1
 //# define SCRIPTS_IN_MAINBOARD_RAM 1
 #endif
 
