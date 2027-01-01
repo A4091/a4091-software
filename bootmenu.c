@@ -71,8 +71,6 @@ static struct oem_header oem_hdr;
 static UBYTE *oem_bitmap_data = NULL;
 static ULONG oem_bitmap_size = 0;
 static struct BitMap oem_bitmap;
-static WORD oem_draw_x = 0;
-static WORD oem_draw_y = 0;
 #ifdef OEM_KICKMODULE
 static const UBYTE *oem_blob_base = NULL; /* points to OEM bundle in ROM */
 #endif
@@ -80,14 +78,19 @@ static const UBYTE *oem_blob_base = NULL; /* points to OEM bundle in ROM */
 
 #if defined(DRIVER_A4091)
 #define BOOTMENU_NAME "A4091"
+#define CONTROLLER_DESCRIPTION "A4091 Zorro III SCSI-2 Host Controller"
 #elif defined(DRIVER_A4092)
 #define BOOTMENU_NAME "A4092"
+#define CONTROLLER_DESCRIPTION "A4092 Zorro III SCSI-2 Host Controller"
 #elif defined(DRIVER_A4770)
 #define BOOTMENU_NAME "A4770 Cheetah"
+#define CONTROLLER_DESCRIPTION "A4770 Cheetah Zorro III SCSI Host Controller"
 #elif defined(DRIVER_A4000T)
 #define BOOTMENU_NAME "NCR53C710"
+#define CONTROLLER_DESCRIPTION "A4000T onboard SCSI-2 Host Controller"
 #elif defined(DRIVER_A4000T770)
 #define BOOTMENU_NAME "A4000D+"
+#define CONTROLLER_DESCRIPTION "A4000D+ onboard Ultra Wide SCSI Host Controller"
 #endif
 
 struct GfxBase *GfxBase;
@@ -132,7 +135,9 @@ static struct MenuSettings {
 #endif
 } original, edited;
 static BOOL multiple_controllers;
-static char controller_label[76];
+static char controller_label[WIDTH / 8 + 1]; /* Topaz 8 columns */
+
+enum { ART_TOP = 50, ACTIONS_TOP = 149 };
 
 static BOOL settings_changed(void)
 {
@@ -267,13 +272,6 @@ static bool oem_validate_bundle(const struct oem_header *h, ULONG available_size
     return present > 0 && present == h->variant_count;
 }
 
-static WORD oem_resolve_coord(UWORD value, WORD span, UWORD size)
-{
-    if (value == OEM_COORD_CENTER)
-        return (span - (WORD)size) / 2;
-    return (WORD)value;
-}
-
 static void oem_free_cache(void)
 {
     if (oem_bitmap_data) {
@@ -282,8 +280,6 @@ static void oem_free_cache(void)
     }
     oem_bitmap_size = 0;
     memset(&oem_bitmap, 0, sizeof(oem_bitmap));
-    oem_draw_x = 0;
-    oem_draw_y = 0;
 }
 
 static void probe_oem_bundle(void)
@@ -431,7 +427,7 @@ static void Print(STRPTR text, UWORD x, UWORD y, int center)
     Text(rp,text,len);
 }
 
-static void page_header(struct NewGadget *ng, STRPTR title, BOOL welcome)
+static void page_header(struct NewGadget *ng, STRPTR title, BOOL show_credit)
 {
     struct RastPort *rp = &screen->RastPort;
     if (gadgets)
@@ -456,23 +452,12 @@ static void page_header(struct NewGadget *ng, STRPTR title, BOOL welcome)
     ng->ng_Height     = 14;
     ng->ng_TopEdge    = 183;
 
-    if (welcome) {
+    if (show_credit) {
         SetAPen(rp,1);
-#if defined(DRIVER_A4091)
-        Print("Welcome to your Amiga 4091 Zorro III SCSI-2 Host Controller",0,32,TRUE);
-#elif defined(DRIVER_A4092)
-        Print("Welcome to your Amiga 4092 Zorro III SCSI-2 Host Controller",0,32,TRUE);
-#elif defined(DRIVER_A4770)
-        Print("Welcome to your Amiga 4770 Cheetah Zorro III SCSI Host Controller",0,32,TRUE);
-#elif defined(DRIVER_A4000T)
-        Print(" Welcome to Amiga 4000(T) SCSI Configuration & Diagnostics",0,32,TRUE);
-#elif defined(DRIVER_A4000T770)
-        Print("Welcome to Amiga 4000D+ UW SCSI Configuration & Diagnostics",0,32,TRUE);
-#endif
 #if defined(NCR53C710)
-        Print("This project is brought to you by Chris Hooper and Stefan Reinauer",0,44,TRUE);
+        Print("This project is brought to you by Chris Hooper and Stefan Reinauer",0,25,TRUE);
 #else
-        Print("This project is brought to you by Stefan Reinauer",0,44,TRUE);
+        Print("This project is brought to you by Stefan Reinauer",0,25,TRUE);
 #endif
     }
 }
@@ -1119,25 +1104,22 @@ struct drawing {
 #if defined(DRIVER_A4091)
 #include "util/artwork/assets/a4091.h"
 #define ART_X_OFFSET 103
-#define ART_Y_OFFSET 50
 
 #define HAVE_ARTWORK
 #elif defined(DRIVER_A4092)
 #include "util/artwork/assets/a4092.h"
 #define ART_X_OFFSET 206
-#define ART_Y_OFFSET 50
 
 #define HAVE_ARTWORK
 #else
 #undef HAVE_ARTWORK
-#define ART_Y_OFFSET 50
 #endif
 
 #ifdef HAVE_ARTWORK
 static void draw_card(const struct drawing c[], int length)
 {
     struct RastPort *rp = &screen->RastPort;
-    int x=ART_X_OFFSET, y=ART_Y_OFFSET, i,j;
+    int x=ART_X_OFFSET, y=ART_TOP, i,j;
 
     for (i=0; i<length; i++) {
         struct drawing d = c[i];
@@ -1228,9 +1210,24 @@ static bool prepare_oem_image(void)
                                           i * bpr * variant->height);
     }
 
-    oem_draw_x = oem_resolve_coord(variant->x, screen->Width, variant->width);
-    oem_draw_y = oem_resolve_coord(variant->y, screen->Height, variant->height);
     return true;
+}
+
+/* Preserve the requested position wherever the image fits. For a larger
+ * bitmap, blit only the source pixels visible in the available interval.
+ */
+struct blit_span {
+    LONG source, destination, length;
+};
+
+static struct blit_span oem_blit_span(UWORD pos, UWORD size, WORD screen_size,
+                                      WORD first, WORD end)
+{
+    LONG origin = pos == OEM_COORD_CENTER ? ((LONG)screen_size - size) / 2 : pos;
+    LONG length = MIN((LONG)size, end - first);
+    LONG dest = MAX(first, MIN(origin, end - length));
+    LONG src = MAX(0L, MIN(dest - origin, size - length));
+    return (struct blit_span){ src, dest, length };
 }
 
 static bool display_oem_image(void)
@@ -1246,10 +1243,12 @@ static bool display_oem_image(void)
         return false;
     }
 
-    BltBitMap(&oem_bitmap, 0, 0,
-              screen->RastPort.BitMap,
-              oem_draw_x, oem_draw_y,
-              variant->width, variant->height,
+    struct blit_span x = oem_blit_span(variant->x, variant->width, screen->Width,
+                                       0, screen->Width);
+    struct blit_span y = oem_blit_span(variant->y, variant->height, screen->Height,
+                                       ART_TOP, ACTIONS_TOP - 3);
+    BltBitMap(&oem_bitmap, x.source, y.source, screen->RastPort.BitMap,
+              x.destination, y.destination, x.length, y.length,
               0xC0, 0xFF, NULL);
     WaitBlit();
     return true;
@@ -1528,8 +1527,14 @@ static void main_page(void)
 
     current_page = 0;
     page_header(&ng, BOOTMENU_NAME " Early Startup Menu", TRUE);
-    if (multiple_controllers)
-        Print(controller_label, 0, 23, TRUE);
+    Print(controller_label, 0, 37, TRUE);
+#if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
+    if (asave->mfg_serial[0]) {
+        char serial[sizeof("Serial ") + sizeof(asave->mfg_serial)];
+        snprintf(serial, sizeof(serial), "Serial %s", asave->mfg_serial);
+        Print(serial, 0, 46, TRUE);
+    }
+#endif
 
 #if defined(FLASH_PARALLEL) || defined(FLASH_SPI) || defined(OEM_KICKMODULE)
     if (!display_oem_image()) {
@@ -1539,10 +1544,10 @@ static void main_page(void)
     }
 #endif
 
-    menu_button(&ng, 48, 149, 130, "~Disks", MAIN_DISKS_ID);
-    menu_button(&ng, 186, 149, 130, "DIP ~Switches", MAIN_DIPSWITCH_ID);
-    menu_button(&ng, 324, 149, 130, "~About", MAIN_ABOUT_ID);
-    menu_button(&ng, 462, 149, 130, "Debu~g", MAIN_DEBUG_ID);
+    menu_button(&ng, 48, ACTIONS_TOP, 130, "~Disks", MAIN_DISKS_ID);
+    menu_button(&ng, 186, ACTIONS_TOP, 130, "DIP ~Switches", MAIN_DIPSWITCH_ID);
+    menu_button(&ng, 324, ACTIONS_TOP, 130, "~About", MAIN_ABOUT_ID);
+    menu_button(&ng, 462, ACTIONS_TOP, 130, "Debu~g", MAIN_DEBUG_ID);
 
     struct RastPort *rp = &screen->RastPort;
     SetAPen(rp, 1);
@@ -2121,12 +2126,8 @@ void boot_menu_register(struct Library *driver)
 #if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
     serial = asave->mfg_serial;
 #endif
-    if (asave->as_cd) {
-        snprintf(controller_label, sizeof(controller_label), "%s   %s   $%08lx   %s",
-                 BOOTMENU_NAME, real_device_name, (ULONG)asave->as_addr, serial);
-    } else {
-        snprintf(controller_label, sizeof(controller_label), "Onboard " BOOTMENU_NAME "   %s", real_device_name);
-    }
+    snprintf(controller_label, sizeof(controller_label), "%s   %s   $%08lX",
+             CONTROLLER_DESCRIPTION, real_device_name, (ULONG)asave->as_addr);
     controller.model = asave->as_cd ? BOOTMENU_NAME : "Onboard " BOOTMENU_NAME;
     controller.serial = serial;
     controller.address = asave->as_addr;
