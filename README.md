@@ -144,7 +144,9 @@ The boot menu allows configuration of firmware features and diagnostics. It incl
 The A4092 and A4770 save their settings in flash on the selected card.
 Controllers that use the Amiga’s battery-backed memory share those settings.
 
-![Boot Menu](docs/bootmenu.png)
+![A4091 early startup menu](docs/bootmenu.png)
+
+[View the A4092 early startup menu](docs/bootmenu-a4092.png)
 
 ### Source Code Origins
 
