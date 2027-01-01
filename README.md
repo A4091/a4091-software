@@ -126,10 +126,11 @@ This relocation and decompression is handled by hand-optimized assembly routines
 ### Boot Menu
 
 The A4091 ROM includes an optional boot-time diagnostic and configuration menu. You can access it by holding down the **right mouse button** or **Delete** during power-up or reset.
-With one controller, its menu opens directly. With several, select a controller
-by its name, device name, and address. Click its **Open** button or press
-the number on it. **Controllers** returns to the list. **Boot** continues
-startup. After editing settings, choose **Save & reboot** or **Discard**.
+With one controller, its menu opens directly. With several, click a controller
+row or press its number to open its settings. **Back to list** lets you pick
+another controller. **Continue boot** resumes startup. After making changes,
+choose **Save & reboot** to apply them. **Discard & back** returns to the
+list, or **Discard** continues startup on a single-controller system.
 
 ![Controller chooser with onboard SCSI and a Zorro card](docs/controller-chooser.png)
 
