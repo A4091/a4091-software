@@ -194,11 +194,13 @@ There are several ROM versions out there:
 Hold the right mouse button or Delete during system boot to enter setup.
 Holding both mouse buttons opens the AmigaOS Early Startup Menu.
 
-With one controller, its menu opens directly. With several, select a
-controller by its name, device name, and address. Click its Open button
-or press the number on it. Controllers returns to the list. Boot
-continues startup. After editing settings, choose Save & reboot or
-Discard. The A4092 and A4770 save settings in flash on the selected card.
+With one controller, its menu opens directly. With several, click a
+controller row or press its number to open its settings. Back to list
+lets you pick another controller. Continue boot resumes startup. After
+making changes, choose Save & reboot to apply them. Discard & back
+returns to the list, or Discard continues boot with a single controller.
+
+The A4092 and A4770 save settings in flash on the selected card.
 Controllers that use the Amiga's battery-backed memory share those settings.
 
 Here you can
