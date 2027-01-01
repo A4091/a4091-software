@@ -117,9 +117,25 @@ static int current_page = 0; // 0=main, 1=disks, 2=dipswitch, 3=about, 4=debug, 
 #define DEBUG_QUICK_INT_ID   13
 #define DEBUG_ALLOW_DISC_ID  14
 #define MFG_BACK_ID          15
+#define MAIN_CONTROLLERS_ID  16
+#define CONTROLLER_LIST_ID   17
 
 #define ARRAY_LENGTH(array) (sizeof((array))/sizeof((array)[0]))
 #define WIDTH  640
+
+static struct MenuSettings {
+    UBYTE cdrom_boot, ignore_last, allow_disc, switches;
+#ifdef ENABLE_QUICKINTS
+    UBYTE quick_int;
+#endif
+} original, edited;
+static BOOL multiple_controllers;
+static char controller_label[76];
+
+static BOOL settings_changed(void)
+{
+    return memcmp(&original, &edited, sizeof(edited)) != 0;
+}
 
 static const struct TextAttr font_attr =
 {
@@ -360,9 +376,11 @@ static bool init_bootmenu(void)
 
 static void close_libraries(void)
 {
-    CloseLibrary(IntuitionBase);
-    CloseLibrary((struct Library *)GfxBase);
-    CloseLibrary(GadToolsBase);
+    if (IntuitionBase) CloseLibrary(IntuitionBase);
+    if (GfxBase) CloseLibrary((struct Library *)GfxBase);
+    if (GadToolsBase) CloseLibrary(GadToolsBase);
+    IntuitionBase = GadToolsBase = NULL;
+    GfxBase = NULL;
 }
 
 static void cleanup_bootmenu(void)
@@ -371,6 +389,10 @@ static void cleanup_bootmenu(void)
         CloseWindow(window);
         window = NULL;
     }
+    if (gadgets) {
+        FreeGadgets(gadgets);
+        gadgets = NULL;
+    }
     if (visualInfo) {
         FreeVisualInfo(visualInfo);
         visualInfo = NULL;
@@ -378,10 +400,6 @@ static void cleanup_bootmenu(void)
     if (screen) {
         CloseScreen(screen);
         screen = NULL;
-    }
-    if (gadgets) {
-        FreeGadgets(gadgets);
-        gadgets = NULL;
     }
 #if defined(FLASH_PARALLEL) || defined(FLASH_SPI) || defined(OEM_KICKMODULE)
     oem_free_cache();
@@ -577,7 +595,7 @@ static void draw_dipswitches(UWORD x, UWORD y)
 #endif
 
     if (asave) {
-        dip_switches = get_dip_switches();
+        dip_switches = edited.switches;
         printf("addr=%lx\n",asave->as_addr);
         printf("dip_switches=%x\n",dip_switches);
     } else {
@@ -620,7 +638,7 @@ static void draw_dipswitches(UWORD x, UWORD y)
     }
 
 #if !defined(DRIVER_A4000T770)
-    format_host_id(hostid, get_host_id());
+    format_host_id(hostid, dip_switches & 7);
     Move(rp, x+280, y+64);
     Text(rp, (char *)hostid, strlen(hostid));
 #endif
@@ -690,7 +708,6 @@ static void dipswitch_page(void)
     page_footer();
 }
 
-#if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
 static void show_toast(STRPTR text)
 {
     /* Brief on-screen message near the bottom; ~1s */
@@ -707,7 +724,7 @@ static void show_toast(STRPTR text)
     Move(rp, x, y);
     Text(rp, "                          ", 26);
 }
-#endif
+
 
 static void about_page(void)
 {
@@ -1032,12 +1049,12 @@ static void debug_page(void)
     current_page = 4;
     page_header(&ng, BOOTMENU_NAME " Diagnostics - Debug", TRUE);
 
-    BOOL cdrom_boot = asave->cdrom_boot ? TRUE : FALSE;
-    BOOL ignore_last = asave->ignore_last ? TRUE : FALSE;
+    BOOL cdrom_boot = edited.cdrom_boot ? TRUE : FALSE;
+    BOOL ignore_last = edited.ignore_last ? TRUE : FALSE;
 #ifdef ENABLE_QUICKINTS
-    BOOL quick_int = asave->quick_int ? TRUE : FALSE;
+    BOOL quick_int = edited.quick_int ? TRUE : FALSE;
 #endif
-    BOOL allow_disc = asave->allow_disc ? TRUE : FALSE;
+    BOOL allow_disc = edited.allow_disc ? TRUE : FALSE;
 
     ng.ng_LeftEdge   = 400;
     ng.ng_TopEdge    = 60;
@@ -1496,6 +1513,8 @@ static void main_page(void)
 
     current_page = 0;
     page_header(&ng, BOOTMENU_NAME " Early Startup Menu", TRUE);
+    if (multiple_controllers)
+        Print(controller_label, 0, 23, TRUE);
 
 #if defined(FLASH_PARALLEL) || defined(FLASH_SPI) || defined(OEM_KICKMODULE)
     if (!display_oem_image()) {
@@ -1528,13 +1547,16 @@ static void main_page(void)
     ng.ng_GadgetID   = MAIN_DEBUG_ID;
     LastAdded = create_gadget(BUTTON_KIND);
 
-    ng.ng_TopEdge= 200;
-    if (GfxBase->DisplayFlags & NTSC) {
-        ng.ng_TopEdge= 170;
-        ng.ng_LeftEdge=538;
-        ng.ng_Width = 88;
+    ng.ng_LeftEdge = 518;
+    ng.ng_Width = 118;
+    if (multiple_controllers || settings_changed()) {
+        ng.ng_TopEdge = 150;
+        ng.ng_GadgetText = settings_changed() ? "Discard" : "Controllers";
+        ng.ng_GadgetID = MAIN_CONTROLLERS_ID;
+        LastAdded = create_gadget(BUTTON_KIND);
     }
-    ng.ng_GadgetText = "~Boot";
+    ng.ng_TopEdge = 170;
+    ng.ng_GadgetText = settings_changed() ? "Save & re~boot" : "~Boot";
     ng.ng_GadgetID   = MAIN_BOOT_ID;
     LastAdded = create_gadget(BUTTON_KIND);
 
@@ -1546,7 +1568,13 @@ static void main_page(void)
     page_footer();
 }
 
-static void event_loop(void)
+static BOOL escape_pressed(ULONG class, UWORD code)
+{
+    return (class == IDCMP_RAWKEY && code == 0x45) ||
+           (class == IDCMP_VANILLAKEY && code == 27);
+}
+
+static BOOL event_loop(void)
 {
     ULONG class;
     UWORD icode;
@@ -1566,11 +1594,13 @@ static void event_loop(void)
             WORD my = msg->MouseY;
 #endif
             GT_ReplyIMsg(msg);
+            if (escape_pressed(class, icode)) {
+                if (!current_page)
+                    return FALSE;
+                main_page();
+                continue;
+            }
             switch (class) {
-            case IDCMP_RAWKEY:
-                if (icode == 0x45) // key down ESC
-                    running = FALSE;
-                break;
             case IDCMP_VANILLAKEY:
 #if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
                 if (icode == 0x0D && (qual & IEQUALIFIER_CONTROL))
@@ -1609,11 +1639,9 @@ static void event_loop(void)
                     if (current_page == 2) { // DIP switches page
                         int sw = icode - '0'; // 1..8
                         int row = 8 - sw;     // map to row 0..7
-                        UBYTE dips = get_dip_switches();
+                        UBYTE dips = edited.switches;
                         UBYTE new_dips = dips ^ BIT(7 - row);
-                        *(volatile uint8_t *)(asave->as_addr + HW_OFFSET_SWITCHES) = new_dips;
-                        asave->nvram.nv.settings.switch_flags = new_dips;
-                        asave->nvram.switch_dirty = 1;
+                        edited.switches = new_dips;
                         redraw_dip_row(120, 65, row, new_dips);
                         if (row >= 5) redraw_host_id(120, 65, new_dips);
                     }
@@ -1623,28 +1651,28 @@ static void event_loop(void)
                 case 'C':
                     if (current_page == 4) { // Debug page
                         // Toggle CDROM Boot checkbox
-                        asave->cdrom_boot = !asave->cdrom_boot;
-                        Save_BattMem();
+                        edited.cdrom_boot = !edited.cdrom_boot;
+
                         // Find and update the gadget directly instead of redrawing page
                         struct Gadget *cdrom_gad = gadgets;
                         while (cdrom_gad && cdrom_gad->GadgetID != DEBUG_CDROM_BOOT_ID)
                             cdrom_gad = cdrom_gad->NextGadget;
                         if (cdrom_gad)
-                            GT_SetGadgetAttrs(cdrom_gad, window, NULL, GTCB_Checked, asave->cdrom_boot, TAG_DONE);
+                            GT_SetGadgetAttrs(cdrom_gad, window, NULL, GTCB_Checked, edited.cdrom_boot, TAG_DONE);
                     }
                     break;
                 case 'r':
                 case 'R':
                     if (current_page == 4) { // Debug page
                         // Toggle Ignore RDBFF_LAST checkbox
-                        asave->ignore_last = !asave->ignore_last;
-                        Save_BattMem();
+                        edited.ignore_last = !edited.ignore_last;
+
                         // Find and update the gadget directly instead of redrawing page
                         struct Gadget *ignore_gad = gadgets;
                         while (ignore_gad && ignore_gad->GadgetID != DEBUG_IGNORE_LAST_ID)
                             ignore_gad = ignore_gad->NextGadget;
                         if (ignore_gad)
-                            GT_SetGadgetAttrs(ignore_gad, window, NULL, GTCB_Checked, asave->ignore_last, TAG_DONE);
+                            GT_SetGadgetAttrs(ignore_gad, window, NULL, GTCB_Checked, edited.ignore_last, TAG_DONE);
                     }
                     break;
 #ifdef ENABLE_QUICKINTS
@@ -1652,14 +1680,14 @@ static void event_loop(void)
                 case 'Q':
                     if (current_page == 4) { // Debug page
                         // Toggle Quick Interrupts checkbox
-                        asave->quick_int = !asave->quick_int;
-                        Save_BattMem();
+                        edited.quick_int = !edited.quick_int;
+
                         // Find and update the gadget directly instead of redrawing page
                         struct Gadget *quick_gad = gadgets;
                         while (quick_gad && quick_gad->GadgetID != DEBUG_QUICK_INT_ID)
                             quick_gad = quick_gad->NextGadget;
                         if (quick_gad)
-                            GT_SetGadgetAttrs(quick_gad, window, NULL, GTCB_Checked, asave->quick_int, TAG_DONE);
+                            GT_SetGadgetAttrs(quick_gad, window, NULL, GTCB_Checked, edited.quick_int, TAG_DONE);
                     }
                     break;
 #endif
@@ -1667,14 +1695,14 @@ static void event_loop(void)
                 case 'L':
                     if (current_page == 4) { // Debug page
                         // Toggle Allow Disconnect checkbox
-                        asave->allow_disc = !asave->allow_disc;
-                        Save_BattMem();
+                        edited.allow_disc = !edited.allow_disc;
+
                         // Find and update the gadget directly instead of redrawing page
                         struct Gadget *disc_gad = gadgets;
                         while (disc_gad && disc_gad->GadgetID != DEBUG_ALLOW_DISC_ID)
                             disc_gad = disc_gad->NextGadget;
                         if (disc_gad)
-                            GT_SetGadgetAttrs(disc_gad, window, NULL, GTCB_Checked, asave->allow_disc, TAG_DONE);
+                            GT_SetGadgetAttrs(disc_gad, window, NULL, GTCB_Checked, edited.allow_disc, TAG_DONE);
                     }
                     break;
                 case 'z':
@@ -1699,11 +1727,9 @@ static void event_loop(void)
                             if (row >= 0 && row < 8) {
                                 /* Restrict x to switch slider region roughly */
                                 if (relx >= 16 && relx <= 90) {
-                                    UBYTE dips = get_dip_switches();
+                                    UBYTE dips = edited.switches;
                                     UBYTE new_dips = dips ^ BIT(7 - row);
-                                    *(volatile uint8_t *)(asave->as_addr + HW_OFFSET_SWITCHES) = new_dips;
-                                    asave->nvram.nv.settings.switch_flags = new_dips;
-                                    asave->nvram.switch_dirty = 1;
+                                    edited.switches = new_dips;
                                     redraw_dip_row(bx, by, row, new_dips);
                                     if (row >= 5) redraw_host_id(bx, by, new_dips);
                                 }
@@ -1735,34 +1761,33 @@ static void event_loop(void)
                 case MFG_BACK_ID:
                     main_page();
                     break;
+                case MAIN_CONTROLLERS_ID:
+                    return FALSE;
                 case MAIN_BOOT_ID:
                     running=FALSE;
                     break;
                 case DEBUG_CDROM_BOOT_ID:
-                    asave->cdrom_boot=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
-                    Save_BattMem();
+                    edited.cdrom_boot=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
                     break;
                 case DEBUG_IGNORE_LAST_ID:
-                    asave->ignore_last=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
-                    Save_BattMem();
+                    edited.ignore_last=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
                     break;
 #ifdef ENABLE_QUICKINTS
                 case DEBUG_QUICK_INT_ID:
-                    asave->quick_int=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
-                    Save_BattMem();
+                    edited.quick_int=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
                     break;
 #endif
                 case DEBUG_ALLOW_DISC_ID:
-                    asave->allow_disc=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
-                    Save_BattMem();
+                    edited.allow_disc=gad->Flags&GFLG_SELECTED?TRUE:FALSE;
                     break;
                 }
             }
         }
     }
+    return TRUE;
 }
 
-void boot_menu(void)
+static BOOL setup_requested(void)
 {
     printf("Bootmenu:\n");
 
@@ -1772,12 +1797,13 @@ void boot_menu(void)
 
     if (!(REG_CIAAPRA_PA6 & *((volatile char *)REG_CIAAPRA))) {
         printf("LMB pressed.\n");
-        return;
+        return FALSE;
     }
 
     /* Open graphics.library for WaitTOF */
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library",0);
-    IntuitionBase = OpenLibrary("intuition.library", 0);
+    if (!GfxBase)
+        return FALSE;
 
     /*
      * Configure Paula POTGO LX + LY pins (Port 0 Button 2 + 3) as
@@ -1802,45 +1828,187 @@ void boot_menu(void)
      */
     unsigned char key = (~(*(volatile unsigned char *)REG_CIAASDR)&0xff);
     key = (key >> 1) | (key << 7);
-    if ((REG_POTGOR_DATLY & *(volatile UWORD *)REG_POTGOR) &&
-        (key != KEY_DEL_CODE))
-    {
-        printf("Neither RMB nor DEL key pressed.\n");
-        CloseLibrary((struct Library *)IntuitionBase);
-        CloseLibrary((struct Library *)GfxBase);
-        return;
-    }
+    BOOL pressed = !(REG_POTGOR_DATLY & *(volatile UWORD *)REG_POTGOR) ||
+                   key == KEY_DEL_CODE;
+    CloseLibrary((struct Library *)GfxBase);
+    GfxBase = NULL;
+    return pressed;
+}
 
-    // Hack!?
-    InitResident(FindResident("gadtools.library"), 0);
-    GadToolsBase  = OpenLibrary("gadtools.library",36);
-
-    printf("Bootmenu: enter\n");
-
-#if defined(FLASH_PARALLEL) || defined(FLASH_SPI) || defined(OEM_KICKMODULE)
-    probe_oem_bundle();
-#endif
-
-    if (!init_bootmenu()) {
-        cleanup_bootmenu();
-        printf("Bootmenu: failed to open screen\n");
-        return;
-    }
-    main_page();
-    event_loop();
-#if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
-    {
-        int committed = Nvram_CommitDirty();
-        if (committed > 0) {
-            show_toast("Settings saved.");
+static BOOL open_libraries(void)
+{
+    GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 0);
+    IntuitionBase = OpenLibrary("intuition.library", 0);
+    GadToolsBase = OpenLibrary("gadtools.library", 36);
+    if (!GadToolsBase) {
+        struct Resident *tag = FindResident("gadtools.library");
+        if (tag) {
+            InitResident(tag, 0);
+            GadToolsBase = OpenLibrary("gadtools.library", 36);
         }
-        if (committed < 0) {
-            show_toast("Failure to save settings.");
-	}
+    }
+    return GfxBase && IntuitionBase && GadToolsBase;
+}
+
+static void apply_options(const struct MenuSettings *settings)
+{
+    asave->cdrom_boot = settings->cdrom_boot;
+    asave->ignore_last = settings->ignore_last;
+    asave->allow_disc = settings->allow_disc;
+#ifdef ENABLE_QUICKINTS
+    asave->quick_int = settings->quick_int;
+#endif
+}
+
+static BOOL save_settings(void)
+{
+#if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
+    __typeof__(asave->nvram) previous = asave->nvram;
+    if (edited.switches != original.switches) {
+        asave->nvram.nv.settings.switch_flags = edited.switches;
+        asave->nvram.switch_dirty = 1;
     }
 #endif
+    apply_options(&edited);
+    BOOL saved = Save_BattMem();
+#if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
+    if (saved)
+        saved = Nvram_CommitDirty() >= 0;
+#endif
+    if (saved)
+        return TRUE;
+
+    apply_options(&original);
+#if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
+    asave->nvram = previous;
+#endif
+    return FALSE;
+}
+
+static BOOL open_controller(BOOL multiple)
+{
+    BOOL boot = FALSE;
+    multiple_controllers = multiple;
+    original.cdrom_boot = asave->cdrom_boot;
+    original.ignore_last = asave->ignore_last;
+    original.allow_disc = asave->allow_disc;
+#ifdef ENABLE_QUICKINTS
+    original.quick_int = asave->quick_int;
+#endif
+    original.switches = get_dip_switches();
+    edited = original;
+    if (open_libraries()) {
+#if defined(FLASH_PARALLEL) || defined(FLASH_SPI) || defined(OEM_KICKMODULE)
+        probe_oem_bundle();
+#endif
+        if (init_bootmenu()) {
+            main_page();
+            while ((boot = event_loop()) && settings_changed()) {
+                if (save_settings()) {
+                    cleanup_bootmenu();
+                    ColdReboot();
+                    return FALSE;
+                }
+                show_toast("Could not save settings.");
+                main_page();
+            }
+        }
+    }
     cleanup_bootmenu();
-    printf("Bootmenu: exit\n");
-    ColdReboot();
-    return;
+    return multiple && !boot;
+}
+
+static struct BootMenuController *select_controller(struct List *controllers)
+{
+    struct NewGadget ng = {0};
+    struct BootMenuController *selected = NULL;
+
+    if (!open_libraries() || !open_bootmenu_screen(3))
+        goto done;
+
+    set_bootmenu_palette();
+    page_header(&ng, "Select SCSI controller", FALSE);
+    ng.ng_LeftEdge = 20;
+    ng.ng_TopEdge = 32;
+    ng.ng_Width = WIDTH - 40;
+    ng.ng_Height = 128;
+    ng.ng_GadgetID = CONTROLLER_LIST_ID;
+    LastAdded = CreateGadget(LISTVIEW_KIND, LastAdded, &ng,
+                             GTLV_Labels, controllers, TAG_DONE);
+    if (!LastAdded)
+        goto done;
+
+    ng.ng_LeftEdge = WIDTH - 130;
+    ng.ng_TopEdge = 176;
+    ng.ng_Width = 110;
+    ng.ng_Height = 14;
+    ng.ng_GadgetText = "~Boot";
+    ng.ng_GadgetID = MAIN_BOOT_ID;
+    LastAdded = create_gadget(BUTTON_KIND);
+    page_footer();
+    for (;;) {
+        WaitPort(window->UserPort);
+        struct IntuiMessage *msg = GT_GetIMsg(window->UserPort);
+        if (!msg)
+            continue;
+        ULONG class = msg->Class;
+        UWORD code = msg->Code;
+        UWORD id = class == IDCMP_GADGETUP ?
+            ((struct Gadget *)msg->IAddress)->GadgetID : 0;
+        GT_ReplyIMsg(msg);
+        if (id == MAIN_BOOT_ID || escape_pressed(class, code) ||
+            (class == IDCMP_VANILLAKEY && (code == 'b' || code == 'B')))
+            break;
+        if (class == IDCMP_VANILLAKEY && code >= '1' && code <= '9')
+            code -= '1';
+        else if (id != CONTROLLER_LIST_ID)
+            continue;
+        struct Node *node = controllers->lh_Head;
+        while (code && node->ln_Succ) {
+            node = node->ln_Succ;
+            code--;
+        }
+        if (node->ln_Succ) {
+            selected = (struct BootMenuController *)node;
+            break;
+        }
+    }
+
+done:
+    cleanup_bootmenu();
+    return selected;
+}
+
+void boot_menu_choose(struct List *controllers)
+{
+    struct BootMenuController *first = (struct BootMenuController *)controllers->lh_Head;
+    if (!first->node.ln_Succ)
+        return;
+    if (!first->node.ln_Succ->ln_Succ) {
+        first->open(FALSE);
+        return;
+    }
+    struct BootMenuController *selected;
+    while ((selected = select_controller(controllers)) && selected->open(TRUE))
+        ;
+}
+
+void boot_menu_register(struct Library *driver)
+{
+    static struct BootMenuController controller;
+    const char *serial = "";
+#if defined(FLASH_PARALLEL) || defined(FLASH_SPI)
+    serial = asave->mfg_serial;
+#endif
+    if (asave->as_cd) {
+        snprintf(controller_label, sizeof(controller_label), "%s   %s   $%08lx   %s",
+                 BOOTMENU_NAME, real_device_name, (ULONG)asave->as_addr, serial);
+    } else {
+        snprintf(controller_label, sizeof(controller_label), "Onboard " BOOTMENU_NAME "   %s", real_device_name);
+    }
+    controller.node.ln_Name = controller_label;
+    controller.size = sizeof(controller);
+    controller.open = open_controller;
+    controller.driver = driver;
+    boot_chooser_register(&controller, setup_requested());
 }

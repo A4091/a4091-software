@@ -76,7 +76,7 @@ PROG	:= $(DEVNAME).device
 PROGU	:= ncr7xx
 PROGD	:= a4091d
 SRCS    := device.c version.c port.c attach.c cmdhandler.c printf.c
-SRCS    += sd.c scsipi_base.c scsipiconf.c scsiconf.c scsimsg.c 3rdparty/mounter/mounter.c bootmenu.c
+SRCS    += sd.c scsipi_base.c scsipiconf.c scsiconf.c scsimsg.c 3rdparty/mounter/mounter.c bootmenu.c bootchooser.c
 ifeq ($(TARGET),NCR53C710)
 SRCS    += siop.c
 else ifeq ($(TARGET),NCR53C770)
@@ -86,7 +86,7 @@ ifneq (,$(filter $(DEVNAME),a4092 a4770))
 SRCS    += util/a4092flash/flash.c util/a4092flash/nvram_flash.c util/a4092flash/spi.c mfg.c
 endif
 SRCS    += romfile.c battmem.c
-ASMSRCS := reloc.S
+ASMSRCS := reloc.S chooserresident.S
 SRCSU   := ncr7xx.c
 SRCSD   := a4091d.c
 OBJS    := $(SRCS:%.c=$(OBJDIR)/%.o)
@@ -370,7 +370,7 @@ $(ROM_CD): $(ROM) $(CDFS).zx0 $(OBJDIR)/romtool
 	$(QUIET)$(OBJDIR)/romtool $(ROM) -o $(ROM_CD) -F $(CDFS).zx0 -T 0x43443031
 	$(QUIET)#$(OBJDIR)/romtool $(ROM_CD) --skip -F fat95.zx0 -T 0x46443031
 
-$(KICK): kickmodule.S reloc.S $(DEPACKER) $(OBJDIR)/version.i Makefile $(PROG).zx0
+$(KICK): kickmodule.S chooserresident.S reloc.S $(DEPACKER) $(OBJDIR)/version.i Makefile $(PROG).zx0
 	@echo Building $@
 	$(QUIET)$(VASM) -nosym -quiet -m68020 -Fhunkexe -o $@ $< -I $(OBJDIR) -I $(NDK_PATH) $(TARGETAFLAGS)
 

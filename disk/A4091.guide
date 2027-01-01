@@ -191,9 +191,15 @@ There are several ROM versions out there:
 
 @{B}NOTE:@{UB} This is only available with the Open Source Boot ROM / driver
 
-You can enter a configuration screen / early boot menu by pressing the
-right mouse button during system boot (similar to pressing both mouse
-buttons to get into the AmigaOS Early Startup Menu).
+Hold the right mouse button or Delete during system boot to enter setup.
+Holding both mouse buttons opens the AmigaOS Early Startup Menu.
+
+With one controller, its menu opens directly. With several, select a
+controller by its device name and board address, or press 1 through 9
+for the corresponding row. Controllers returns to the list. Boot
+continues startup. After editing settings, choose Save & reboot or
+Discard. The A4092 and A4770 save settings in flash on the selected card.
+Controllers that use the Amiga's battery-backed memory share those settings.
 
 Here you can
 

@@ -125,7 +125,11 @@ This relocation and decompression is handled by hand-optimized assembly routines
 
 ### Boot Menu
 
-The A4091 ROM includes an optional boot-time diagnostic and configuration menu. You can access it by holding down the **right mouse button** during power-up or reset.
+The A4091 ROM includes an optional boot-time diagnostic and configuration menu. You can access it by holding down the **right mouse button** or **Delete** during power-up or reset.
+With one controller, its menu opens directly. With several, select a controller
+by its device name and board address, or press **1** through **9** for the
+corresponding row. **Controllers** returns to the list. **Boot** continues
+startup. After editing settings, choose **Save & reboot** or **Discard**.
 
 The boot menu allows configuration of firmware features and diagnostics. It includes:
 
@@ -134,12 +138,10 @@ The boot menu allows configuration of firmware features and diagnostics. It incl
 - 📜 **SCSI Device Summary**: Displays all detected SCSI targets, gathered by the driver.
 - 🎛️ **DIP Switch Viewer**: Shows the current DIP switch configuration for the controller.
 
-⚙️ These firmware options can be saved across reboots using the Amiga's **battery-backed memory (battmem)**.
+The A4092 and A4770 save their settings in flash on the selected card.
+Controllers that use the Amiga’s battery-backed memory share those settings.
 
 ![Boot Menu](docs/bootmenu.png)
-
-The menu is implemented in `bootmenu.c` and invoked automatically if a right-click is detected during early boot.
-
 
 ### Source Code Origins
 

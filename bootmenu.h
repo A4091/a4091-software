@@ -14,6 +14,31 @@
 #ifndef BOOTMENU_H
 #define BOOTMENU_H
 
-void boot_menu(void);
+#include <exec/libraries.h>
+#include <exec/lists.h>
+
+/* Shared 68k C ABI. Keep these prefixes stable and append future fields.
+ * Each relocated driver owns its label and callback until the chooser runs.
+ * open() returns TRUE to go back to the list and FALSE to continue boot.
+ */
+struct BootMenuController {
+    struct Node node; /* ln_Name is the complete human-readable label */
+    UWORD size;
+    BOOL (*open)(BOOL multiple);
+    struct Library *driver;
+};
+
+struct BootMenuResource {
+    struct Node node;
+    void (*run)(struct BootMenuResource *); /* chooserresident.S: LN_SIZE */
+    UWORD size;
+    UWORD chooser_revision;
+    struct List controllers;
+    BOOL requested;
+};
+
+void boot_menu_choose(struct List *controllers);
+void boot_chooser_register(struct BootMenuController *controller, BOOL requested);
+void boot_menu_register(struct Library *driver);
 
 #endif
