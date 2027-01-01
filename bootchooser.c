@@ -70,7 +70,7 @@ static void run_menu(struct BootMenuResource *resource)
 void boot_chooser_register(struct BootMenuController *controller, BOOL requested)
 {
     /* Increment independently of the driver version when the chooser changes. */
-    static const UWORD chooser_revision = 1;
+    static const UWORD chooser_revision = 2;
     struct BootMenuResource *resource;
 
     Forbid();

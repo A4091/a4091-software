@@ -26,6 +26,10 @@ struct BootMenuController {
     UWORD size;
     BOOL (*open)(BOOL multiple);
     struct Library *driver;
+    /* Table fields, available through the end of address in size. */
+    const char *model;
+    const char *serial; /* optional */
+    ULONG address; /* Zorro board base or onboard controller base */
 };
 
 struct BootMenuResource {

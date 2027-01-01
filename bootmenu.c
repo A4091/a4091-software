@@ -118,7 +118,9 @@ static int current_page = 0; // 0=main, 1=disks, 2=dipswitch, 3=about, 4=debug, 
 #define DEBUG_ALLOW_DISC_ID  14
 #define MFG_BACK_ID          15
 #define MAIN_CONTROLLERS_ID  16
-#define CONTROLLER_LIST_ID   17
+#define CONTROLLER_PREV_ID   17
+#define CONTROLLER_NEXT_ID   18
+#define CONTROLLER_OPEN_ID   19  /* consecutive IDs, one per visible row */
 
 #define ARRAY_LENGTH(array) (sizeof((array))/sizeof((array)[0]))
 #define WIDTH  640
@@ -1918,60 +1920,165 @@ static BOOL open_controller(BOOL multiple)
     return multiple && !boot;
 }
 
-static struct BootMenuController *select_controller(struct List *controllers)
+/* Seven rows leave room for the buttons on a 200-line NTSC screen. */
+enum {
+    TABLE_LEFT = 12, DEVICE_LEFT = 212, ADDRESS_LEFT = 412,
+    SELECT_LEFT = 524, TABLE_RIGHT = WIDTH - TABLE_LEFT,
+    HEADER_TOP = 25, BODY_TOP = 39, ROW_HEIGHT = 19, PAGE_ROWS = 7
+};
+
+static void table_text(const char *text, WORD left, WORD right, WORD baseline)
 {
+    struct RastPort *rp = &screen->RastPort;
+    struct TextExtent extent = {0};
+    UWORD len = TextFit(rp, text, strlen(text), &extent, NULL, 1,
+                        right - left - 12, rp->TxHeight);
+    Move(rp, left + 6, baseline);
+    Text(rp, text, len);
+}
+
+static void table_button(struct NewGadget *ng, WORD left, WORD top,
+                         WORD width, STRPTR label, UWORD id)
+{
+    ng->ng_LeftEdge = left;
+    ng->ng_TopEdge = top;
+    ng->ng_Width = width;
+    ng->ng_Height = 14;
+    ng->ng_GadgetText = label;
+    ng->ng_GadgetID = id;
+    LastAdded = create_gadget(BUTTON_KIND);
+}
+
+static unsigned draw_controller_table(struct Node *first,
+                                      struct BootMenuController **rows)
+{
+    static const struct {
+        WORD left, right;
+        const char *title;
+    } columns[] = {
+        { TABLE_LEFT, DEVICE_LEFT, "Name" },
+        { DEVICE_LEFT, ADDRESS_LEFT, "Device name" },
+        { ADDRESS_LEFT, SELECT_LEFT, "Address" },
+        { SELECT_LEFT, TABLE_RIGHT, "Select" }
+    };
+    static char open_labels[PAGE_ROWS][9] = {
+        "Open (1)", "Open (2)", "Open (3)", "Open (4)",
+        "Open (5)", "Open (6)", "Open (7)"
+    };
+    struct RastPort *rp = &screen->RastPort;
     struct NewGadget ng = {0};
+    struct Node *node = first;
+    unsigned count = 0;
+
+    while (node->ln_Succ && count < PAGE_ROWS) {
+        rows[count++] = (struct BootMenuController *)node;
+        node = node->ln_Succ;
+    }
+
+    page_header(&ng, "Select SCSI controller", FALSE);
+    if (!gadgets)
+        return 0;
+    WORD body_height = count * ROW_HEIGHT + 4;
+    for (unsigned i = 0; i < ARRAY_LENGTH(columns); i++) {
+        WORD left = columns[i].left, right = columns[i].right;
+        DrawBevelBox(rp, left, HEADER_TOP, right - left, BODY_TOP - HEADER_TOP,
+                     GT_VisualInfo, visualInfo, TAG_DONE);
+        DrawBevelBox(rp, left, BODY_TOP, right - left, body_height,
+                     GT_VisualInfo, visualInfo, GTBB_Recessed, TRUE, TAG_DONE);
+        SetAPen(rp, 1);
+        const char *title = columns[i].title;
+        WORD width = TextLength(rp, title, strlen(title));
+        Move(rp, (left + right - width) / 2, HEADER_TOP + 10);
+        Text(rp, title, strlen(title));
+    }
+    for (unsigned row = 0; row < count; row++) {
+        struct BootMenuController *c = rows[row];
+        WORD top = BODY_TOP + 2 + row * ROW_HEIGHT;
+        WORD baseline = top + 12;
+        const char *model = "SCSI controller";
+        const char *serial = NULL;
+        char address[10] = "-";
+
+        if (c->size >= offsetof(struct BootMenuController, address) + sizeof(c->address)) {
+            model = c->model;
+            serial = c->serial;
+            snprintf(address, sizeof(address), "$%08lx", c->address);
+        }
+        SetAPen(rp, 1);
+        if (serial && *serial) {
+            table_text(model, TABLE_LEFT, DEVICE_LEFT, top + 8);
+            table_text(serial, TABLE_LEFT, DEVICE_LEFT, top + 16);
+        } else {
+            table_text(model, TABLE_LEFT, DEVICE_LEFT, baseline);
+        }
+        table_text(c->driver->lib_Node.ln_Name, DEVICE_LEFT, ADDRESS_LEFT, baseline);
+        table_text(address, ADDRESS_LEFT, SELECT_LEFT, baseline);
+        table_button(&ng, SELECT_LEFT + 8, top + 2, TABLE_RIGHT - SELECT_LEFT - 16,
+                     open_labels[row], CONTROLLER_OPEN_ID + row);
+    }
+
+    WORD footer = BODY_TOP + body_height + 7;
+    if (first->ln_Pred->ln_Pred)
+        table_button(&ng, TABLE_LEFT, footer, 90, "~Previous", CONTROLLER_PREV_ID);
+    if (node->ln_Succ)
+        table_button(&ng, TABLE_LEFT + 96, footer, 64, "~Next", CONTROLLER_NEXT_ID);
+    table_button(&ng, TABLE_RIGHT - 88, footer, 88, "~Boot", MAIN_BOOT_ID);
+    page_footer();
+    return count;
+}
+
+static struct BootMenuController *select_controller(struct Node **first)
+{
+    struct BootMenuController *rows[PAGE_ROWS];
     struct BootMenuController *selected = NULL;
 
     if (!open_libraries() || !open_bootmenu_screen(3))
         goto done;
-
     set_bootmenu_palette();
-    page_header(&ng, "Select SCSI controller", FALSE);
-    ng.ng_LeftEdge = 20;
-    ng.ng_TopEdge = 32;
-    ng.ng_Width = WIDTH - 40;
-    ng.ng_Height = 128;
-    ng.ng_GadgetID = CONTROLLER_LIST_ID;
-    LastAdded = CreateGadget(LISTVIEW_KIND, LastAdded, &ng,
-                             GTLV_Labels, controllers, TAG_DONE);
-    if (!LastAdded)
-        goto done;
-
-    ng.ng_LeftEdge = WIDTH - 130;
-    ng.ng_TopEdge = 176;
-    ng.ng_Width = 110;
-    ng.ng_Height = 14;
-    ng.ng_GadgetText = "~Boot";
-    ng.ng_GadgetID = MAIN_BOOT_ID;
-    LastAdded = create_gadget(BUTTON_KIND);
-    page_footer();
-    for (;;) {
+    unsigned count = draw_controller_table(*first, rows);
+    while (count) {
         WaitPort(window->UserPort);
         struct IntuiMessage *msg = GT_GetIMsg(window->UserPort);
         if (!msg)
             continue;
         ULONG class = msg->Class;
         UWORD code = msg->Code;
+        WORD x = msg->MouseX, y = msg->MouseY;
         UWORD id = class == IDCMP_GADGETUP ?
             ((struct Gadget *)msg->IAddress)->GadgetID : 0;
         GT_ReplyIMsg(msg);
-        if (id == MAIN_BOOT_ID || escape_pressed(class, code) ||
-            (class == IDCMP_VANILLAKEY && (code == 'b' || code == 'B')))
+
+        if (class == IDCMP_VANILLAKEY) {
+            switch (code) {
+            case 'b': case 'B': id = MAIN_BOOT_ID; break;
+            case 'p': case 'P': id = CONTROLLER_PREV_ID; break;
+            case 'n': case 'N': id = CONTROLLER_NEXT_ID; break;
+            default:
+                if (code >= '1' && code < '1' + count)
+                    id = CONTROLLER_OPEN_ID + code - '1';
+                break;
+            }
+        } else if (class == IDCMP_MOUSEBUTTONS && code == SELECTUP &&
+                   x >= TABLE_LEFT && x < SELECT_LEFT && y >= BODY_TOP + 2) {
+            unsigned row = (y - BODY_TOP - 2) / ROW_HEIGHT;
+            if (row < count)
+                id = CONTROLLER_OPEN_ID + row;
+        }
+        if (id == MAIN_BOOT_ID || escape_pressed(class, code))
             break;
-        if (class == IDCMP_VANILLAKEY && code >= '1' && code <= '9')
-            code -= '1';
-        else if (id != CONTROLLER_LIST_ID)
+        if (id >= CONTROLLER_OPEN_ID && id < CONTROLLER_OPEN_ID + count) {
+            selected = rows[id - CONTROLLER_OPEN_ID];
+            break;
+        }
+        if (id == CONTROLLER_NEXT_ID && rows[count - 1]->node.ln_Succ->ln_Succ) {
+            *first = rows[count - 1]->node.ln_Succ;
+        } else if (id == CONTROLLER_PREV_ID && (*first)->ln_Pred->ln_Pred) {
+            for (unsigned i = 0; i < PAGE_ROWS; i++)
+                *first = (*first)->ln_Pred;
+        } else {
             continue;
-        struct Node *node = controllers->lh_Head;
-        while (code && node->ln_Succ) {
-            node = node->ln_Succ;
-            code--;
         }
-        if (node->ln_Succ) {
-            selected = (struct BootMenuController *)node;
-            break;
-        }
+        count = draw_controller_table(*first, rows);
     }
 
 done:
@@ -1989,7 +2096,8 @@ void boot_menu_choose(struct List *controllers)
         return;
     }
     struct BootMenuController *selected;
-    while ((selected = select_controller(controllers)) && selected->open(TRUE))
+    struct Node *page = &first->node;
+    while ((selected = select_controller(&page)) && selected->open(TRUE))
         ;
 }
 
@@ -2006,6 +2114,9 @@ void boot_menu_register(struct Library *driver)
     } else {
         snprintf(controller_label, sizeof(controller_label), "Onboard " BOOTMENU_NAME "   %s", real_device_name);
     }
+    controller.model = asave->as_cd ? BOOTMENU_NAME : "Onboard " BOOTMENU_NAME;
+    controller.serial = serial;
+    controller.address = asave->as_addr;
     controller.node.ln_Name = controller_label;
     controller.size = sizeof(controller);
     controller.open = open_controller;
