@@ -172,6 +172,7 @@ device_data:
     CNOP    0,4
 
 end_wrapper:
+    INCLUDE "chooserresident.S"   ; expose the next RomTag to Exec
     ENDC
 
     END

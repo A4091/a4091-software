@@ -79,7 +79,7 @@ asm("       .section .text.device_entry,\"ax\"  \n"
     "       .text                           \n");
 
 static const char device_name[]      = DEVICE_NAME;
-char real_device_name[17];
+char real_device_name[sizeof("8th." DEVICE_NAME)];
 static struct SignalSemaphore entry_sem;
 int romboot = FALSE;
 
@@ -515,8 +515,8 @@ init(BPTR seg_list asm("a0"), struct Library *dev asm("d0"))
         a4091_set_configdev_driver(mydev);
 
         if (romboot) {
+            boot_menu_register(mydev);
             mount_drives(asave->as_cd, dev);
-            boot_menu();
         } else if (asave->as_configdev_claimed &&
                    loaded_by_binddrivers(asave->as_cd)) {
             /*
