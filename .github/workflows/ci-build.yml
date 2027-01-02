@@ -16,7 +16,7 @@ jobs:
     container: stefanreinauer/amiga-gcc:gcc-v16.2
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         submodules: true
         fetch-depth: 0
@@ -31,25 +31,25 @@ jobs:
       run: make all-targets
 
     - name: Archive CI artifacts (ROM)
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       with:
         name: Driver (AutoBoot ROM)
         path: "*.rom"
 
     - name: Archive CI artifacts (Kickstart Modules)
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       with:
         name: Driver (Kickstart Modules)
         path: "*.kick"
 
     - name: Archive CI artifacts (DEVICES)
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       with:
         name: Driver (Device Drivers)
         path: "*.device"
 
     - name: Archive CI artifacts (ADF)
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       with:
         name: Disk Image (ADF)
         path: |
