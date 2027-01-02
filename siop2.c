@@ -349,7 +349,8 @@ static u_int
 siopng_sync_clock_freq(const struct siop_softc *sc)
 {
 #if defined(ARCH_770)
-	if (sc->sc_clock_freq <= 50)
+	/* The doubled clock must not exceed 80 MHz. */
+	if (sc->sc_clock_freq <= 40)
 		return sc->sc_clock_freq * 2;
 #endif
 	return sc->sc_clock_freq;
@@ -359,7 +360,7 @@ static int
 siopng_use_clock_doubler(const struct siop_softc *sc)
 {
 #if defined(ARCH_770)
-	return sc->sc_clock_freq <= 50;
+	return sc->sc_clock_freq <= 40;
 #else
 	return 1;
 #endif

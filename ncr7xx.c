@@ -1182,9 +1182,11 @@ print_ncr_chip_info(void)
 static uint
 ncr72x_input_clock_freq(void)
 {
-    if (ncr_runtime.chip == NCR_CHIP_770 &&
-        a4091_base == A4000T770_SCSI_BASE)
-        return (40);
+    if (ncr_runtime.chip == NCR_CHIP_770) {
+        if (a4091_base == A4000T770_SCSI_BASE)
+            return (40);
+        return (A4770_SCLK_MHZ);
+    }
     return (50);
 }
 
@@ -1192,7 +1194,7 @@ static int
 ncr72x_use_clock_doubler(void)
 {
     return (ncr_runtime.chip == NCR_CHIP_770 &&
-            (ncr72x_input_clock_freq() <= 50));
+            (ncr72x_input_clock_freq() <= 40));
 }
 
 static uint

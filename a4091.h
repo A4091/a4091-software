@@ -60,11 +60,16 @@
 #define A4091_INTPRI 30
 #define A4091_IRQ    3
 
+/* A4770 53C770 SCLK input in MHz, before any doubling */
+#ifndef A4770_SCLK_MHZ
+# define A4770_SCLK_MHZ 40
+#endif
+
 #if defined(DRIVER_A4091) || defined(DRIVER_A4092) || defined(DRIVER_A4770)
 # define HW_OFFSET_REGISTERS     A4091_OFFSET_REGISTERS
 # define HW_OFFSET_SWITCHES      A4091_OFFSET_SWITCHES
 # if defined(DRIVER_A4770)
-#  define HW_SCLK_CLOCK_FREQ     40     /* 53C770 SCLK input before doubling */
+#  define HW_SCLK_CLOCK_FREQ     A4770_SCLK_MHZ
 # else
 #  define HW_SCLK_CLOCK_FREQ     50     /* SCSI clock input = 50 MHz */
 # endif
